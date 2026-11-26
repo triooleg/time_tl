@@ -191,6 +191,8 @@ def _day(
     fetched: datetime,
     checked: datetime | None,
     stale_after_seconds: int,
+    *,
+    show_reference_plan: bool = False,
 ) -> PowerDaySchedule:
     values = _slots(row.get(prefix))
     possible = _slots(row.get(prefix + "_possible", []))
@@ -198,24 +200,26 @@ def _day(
     if status not in STATUSES:
         raise ValueError("unknown_api_status")
     lower, upper = day_bounds(day)
+    ordinary_plan_verified = (
+        status == "ScheduleApplies"
+        and len(values) == 24
+        and checked is not None
+        and 0 <= (fetched - checked).total_seconds() <= stale_after_seconds
+    )
     blocked = _announcement_blocks(
         row.get(prefix + "_announcements", []),
         fetched,
         lower,
         upper,
-        ordinary_plan_verified=(
-            status == "ScheduleApplies"
-            and len(values) == 24
-            and checked is not None
-            and 0 <= (fetched - checked).total_seconds() <= stale_after_seconds
-        ),
+        ordinary_plan_verified=ordinary_plan_verified,
     )
+    reference_only = blocked and show_reference_plan and ordinary_plan_verified and any(values)
     group = row["queue"]
     intervals: tuple[PowerInterval, ...]
     if status == "EmergencyShutdowns":
         publication = PowerPublicationStatus.EMERGENCY
         intervals = (PowerInterval(group, lower, upper, PowerState.UNKNOWN),)
-    elif blocked:
+    elif blocked and not reference_only:
         publication = PowerPublicationStatus.UNKNOWN
         intervals = (PowerInterval(group, lower, upper, PowerState.UNKNOWN),)
     elif status == "WaitingForSchedule" or not values:
@@ -227,14 +231,19 @@ def _day(
             raise ValueError("inconsistent_api_no_shutdowns")
         if upper - lower != timedelta(hours=24):
             raise ValueError("ambiguous_api_dst_day")
-        publication = PowerPublicationStatus.PLANNED
+        publication = (
+            PowerPublicationStatus.REFERENCE_ONLY
+            if reference_only else PowerPublicationStatus.PLANNED
+        )
         parts: list[PowerInterval] = []
         for hour, slot in enumerate(values):
             for half in range(2):
                 start = lower + timedelta(hours=hour, minutes=half * 30)
                 outage = slot == 1 or (slot == 2 and half == 0) or (slot == 3 and half == 1)
                 state = PowerState.OUTAGE_CONFIRMED if outage else PowerState.POWER_EXPECTED
-                if possible and possible[hour] and not outage:
+                if reference_only:
+                    state = PowerState.POSSIBLE_OUTAGE if outage else PowerState.UNKNOWN
+                elif possible and possible[hour] and not outage:
                     # Possible numeric subdivision is not documented: no positive guess.
                     state = PowerState.UNKNOWN
                 parts.append(PowerInterval(group, start, start + timedelta(minutes=30), state))
@@ -252,8 +261,9 @@ def normalize_cached_api_day(
     day: date,
     fetched_at: datetime,
     stale_after_seconds: int,
+    show_reference_plan: bool = False,
 ) -> PowerDaySchedule:
-    """Project one previously verified cache record for an interactive forecast."""
+    """Project one verified cache record, optionally retaining the published plan for display."""
     validate_binding(provider, area_slug, row["initiator"])
     if row["queue"] not in GROUPS:
         raise ValueError("unknown_api_group")
@@ -265,7 +275,10 @@ def normalize_cached_api_day(
     if row[prefix + "_date"] != day.isoformat():
         raise ValueError("mismatched_api_date")
     checked = _timestamp(row.get(prefix + "_checked_at"), fetched)
-    return _day(row, prefix, day, provider, fetched, checked, stale_after_seconds)
+    return _day(
+        row, prefix, day, provider, fetched, checked, stale_after_seconds,
+        show_reference_plan=show_reference_plan,
+    )
 
 
 def normalize_api_schedules(

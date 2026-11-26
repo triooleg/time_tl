@@ -19,6 +19,9 @@ from time_tl.domain.power_outages.models import (
     SourceStatus,
 )
 from time_tl.infrastructure.db.power_map import PowerMapView
+from time_tl.infrastructure.power_outages.alerts_energy_api_normalizer import (
+    normalize_cached_api_day,
+)
 from time_tl.runtime.power_map import PowerMapScheduleReader
 from time_tl.runtime.power_map_bot import PostgresMapPowerBotPort
 
@@ -201,10 +204,16 @@ async def test_missing_group_or_partial_known_operator_never_synthesizes_plan():
     assert value.source_status is SourceStatus.INVALID and value.schedule is None
 
 
-async def test_telegram_shows_selected_group_from_dynamic_cache(monkeypatch):
+@pytest.mark.parametrize("local_restrictions", [False, True])
+async def test_telegram_shows_selected_group_from_dynamic_cache(monkeypatch, local_restrictions):
     row = next(row for row in rows() if row["queue"] == "6.1")
     row["today"] = [2, 0, 0, 0, 0, 3, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]
     row["today_announcements"] = [{"kind": "GPV", "state": "active", "scope": "supplier"}]
+    if local_restrictions:
+        row["today_announcements"] += [
+            {"kind": kind, "state": "active", "scope": "local"}
+            for kind in ("Emergency", "GPV")
+        ]
     repository = Repository([row])
     monkeypatch.setattr(
         "time_tl.runtime.power_map_bot.PostgresPowerMapRepository",
@@ -223,6 +232,16 @@ async def test_telegram_shows_selected_group_from_dynamic_cache(monkeypatch):
     for interval in ("00:00–00:30", "05:30–09:30", "16:00–20:00"):
         assert interval in card.text
     assert "Актуальний графік поки недоступний" not in card.text
+    if local_restrictions:
+        assert "Через додаткові обмеження" in card.text
+        assert "Опубліковані години відключень" in card.text
+        assert "планових відключень немає" not in card.text
+        notification_day = normalize_cached_api_day(
+            row, provider=PowerProvider.DTEK, area_slug=AREA.slug, day=DAY,
+            fetched_at=NOW, stale_after_seconds=1800,
+        )
+        assert notification_day.publication_status is PowerPublicationStatus.UNKNOWN
+        assert all(item.state is PowerState.UNKNOWN for item in notification_day.intervals)
     assert repository.calls == [(AREA.slug, NOW)]
 
     # The stricter projection used by reminder workers still requires all groups.

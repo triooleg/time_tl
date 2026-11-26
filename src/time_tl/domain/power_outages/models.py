@@ -68,6 +68,7 @@ class PowerSourceKind(StrEnum):
 
 class PowerPublicationStatus(StrEnum):
     PLANNED = "PLANNED"
+    REFERENCE_ONLY = "REFERENCE_ONLY"
     NO_SCHEDULE = "NO_SCHEDULE"
     EMERGENCY = "EMERGENCY"
     UNKNOWN = "UNKNOWN"
@@ -139,11 +140,12 @@ class PowerDaySchedule:
             raise ValueError("invalid_power_publication_status")
         if self.publication_status is PowerPublicationStatus.NO_SCHEDULE and self.intervals:
             raise ValueError("no_schedule_cannot_have_intervals")
-        if self.publication_status is not PowerPublicationStatus.PLANNED and any(
-            item.state not in {PowerState.UNKNOWN, PowerState.NO_SCHEDULE}
-            for item in self.intervals
-        ):
-            raise ValueError("unconfirmed_publication_cannot_claim_power_state")
+        if self.publication_status is not PowerPublicationStatus.PLANNED:
+            allowed = {PowerState.UNKNOWN, PowerState.NO_SCHEDULE}
+            if self.publication_status is PowerPublicationStatus.REFERENCE_ONLY:
+                allowed.add(PowerState.POSSIBLE_OUTAGE)
+            if any(item.state not in allowed for item in self.intervals):
+                raise ValueError("unconfirmed_publication_cannot_claim_power_state")
         lower, upper = day_bounds(self.local_date)
         if self.intervals:
             object.__setattr__(

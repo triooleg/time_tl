@@ -107,6 +107,7 @@ class PowerMapScheduleReader:
                 display_schedule = normalize_cached_api_day(
                     row, provider=provider, area_slug=slug, day=day,
                     fetched_at=data.fetched_at, stale_after_seconds=self._ttl,
+                    show_reference_plan=True,
                 )
                 return result(SourceStatus.FRESH, None, display_schedule)
             normalized = normalize_api_schedules(

@@ -6,6 +6,10 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post4 — 2026-11-26
+
+- Keep freshly published outage hours visible in Telegram when the API also reports local restrictions. The card marks the published hours as a reference and the notification rules remain unchanged.
+
 ## 0.2.5.post3 — 2026-11-25
 
 - Notify opted-in users when the cached outage schedule status changes for their operator, group and day.

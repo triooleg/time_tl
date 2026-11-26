@@ -503,6 +503,8 @@ class PowerUx:
         ):
             raise ValueError("power cache scope mismatch")
         display: tuple[PowerInterval, ...] = ()
+        reference_only = (schedule is not None
+                          and schedule.publication_status is PowerPublicationStatus.REFERENCE_ONLY)
         if schedule is None and value.error_code == "MAP_GROUP_PENDING":
             lines.append(
                 "⏳ Графік для цієї групи ще завантажується. Спробуйте оновити трохи пізніше."
@@ -515,7 +517,9 @@ class PowerUx:
                 "Точний час відключень і відновлення наразі невідомий."
             )
         elif (
-            schedule.publication_status is not PowerPublicationStatus.PLANNED
+            schedule.publication_status not in {
+                PowerPublicationStatus.PLANNED, PowerPublicationStatus.REFERENCE_ONLY,
+            }
             or not schedule.intervals
         ):
             lines.append("⚠️ Актуальний графік поки недоступний.")
@@ -533,10 +537,15 @@ class PowerUx:
                 interval.state is PowerState.POWER_EXPECTED for interval in schedule.intervals
             )
             if display:
+                if reference_only:
+                    lines.append(
+                        "⚠️ Через додаткові обмеження фактичний час може відрізнятися від графіка."
+                    )
                 selected_intervals = display[page * 20 : (page + 1) * 20]
                 for state, title in (
                     (PowerState.OUTAGE_CONFIRMED, "🔴 Планові відключення:"),
-                    (PowerState.POSSIBLE_OUTAGE, "🟡 Можливі відключення:"),
+                    (PowerState.POSSIBLE_OUTAGE, "📋 Опубліковані години відключень:"
+                     if reference_only else "🟡 Можливі відключення:"),
                 ):
                     intervals = [
                         _time_range(interval, selected)
@@ -545,12 +554,15 @@ class PowerUx:
                     ]
                     if intervals:
                         lines.append(title + "\n" + "\n".join(intervals))
-                if any(
+                if not reference_only and any(
                     interval.state in {PowerState.UNKNOWN, PowerState.NO_SCHEDULE}
                     for interval in schedule.intervals
                 ):
                     lines.append("⚠️ Частину графіка ще не підтверджено.")
-                lines.append("Час може змінюватися. Графік не гарантує фактичної наявності світла.")
+                if not reference_only:
+                    lines.append(
+                        "Час може змінюватися. Графік не гарантує фактичної наявності світла."
+                    )
             elif all_expected:
                 label = (
                     "Сьогодні"
