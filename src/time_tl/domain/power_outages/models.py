@@ -309,3 +309,4 @@ class PowerScheduleView:
     source_url: str | None = None
     region_name: str | None = None
     source_updated_at: datetime | None = None
+    source_checked_at: datetime | None = None

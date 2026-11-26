@@ -4,6 +4,8 @@ from collections import Counter
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -11,7 +13,7 @@ from PIL import Image
 from time_tl.bot.power_card import render_power_png
 from time_tl.bot.power_card_model import UNKNOWN, card_intervals, prepare_card, timeline
 from time_tl.bot.power_card_text import duration_label
-from time_tl.bot.power_service import _time_range
+from time_tl.bot.power_service import PowerUx, _time_range
 from time_tl.domain.power_outages.models import (
     PowerDaySchedule,
     PowerInterval,
@@ -115,6 +117,25 @@ def test_incomplete_expired_or_unpublished_never_yields_green():
     assert [absent.status, stale.status] == ["waiting", "stale"]
     for value in (absent, stale):
         assert value.total_seconds is None and value.slots == (UNKNOWN,) * 48
+
+
+@pytest.mark.parametrize("stamp", ["last_success_at", "source_checked_at"])
+async def test_png_rechecks_ttl_at_creation_after_an_async_cache_read(monkeypatch, stamp):
+    state = replace(view(()), **{stamp: CREATED - timedelta(seconds=1800)})
+    port = SimpleNamespace(day=AsyncMock(return_value=state))
+    readings = iter((CREATED, CREATED + timedelta(seconds=1)))
+    ux = PowerUx(port, clock=lambda: next(readings))
+    cards = []
+
+    def render(card):
+        cards.append(card)
+        return b"PNG"
+
+    monkeypatch.setattr("time_tl.bot.power_card.render_power_png", render)
+    assert await ux.card(1, DAY, PowerProvider.DTEK, "6.1") == (b"PNG", None)
+    card, = cards
+    assert card.status == "stale" and card.total_seconds is None
+    assert card.slots == (UNKNOWN,) * 48
 
 
 def test_localization_wrapping_and_changed_schedule_are_encoded_without_image_cache():

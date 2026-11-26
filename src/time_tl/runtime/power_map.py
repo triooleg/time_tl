@@ -58,7 +58,8 @@ class PowerMapScheduleReader:
 
         def result(status: SourceStatus, code: str | None,
                    schedule: PowerDaySchedule | None = None, *,
-                   source_updated_at: datetime | None = None) -> PowerScheduleView:
+                   source_updated_at: datetime | None = None,
+                   source_checked_at: datetime | None = None) -> PowerScheduleView:
             return PowerScheduleView(
                 provider, group_id, status,
                 data.fetched_at if status is SourceStatus.FRESH and data is not None
@@ -66,6 +67,7 @@ class PowerMapScheduleReader:
                 view.revision, code, PowerSourceKind.ALERTS_ENERGY_API, source_url,
                 region_name=data.area.name if data is not None and data.area.slug == slug else None,
                 source_updated_at=source_updated_at,
+                source_checked_at=source_checked_at,
             )
 
         if view.area_slug != slug or data is not None and data.area.slug != slug:
@@ -116,6 +118,7 @@ class PowerMapScheduleReader:
                 stamp = datetime.fromisoformat(updated) if isinstance(updated, str) else None
                 return result(
                     SourceStatus.FRESH, None, display_schedule, source_updated_at=stamp,
+                    source_checked_at=checked,
                 )
             normalized = normalize_api_schedules(
                 rows, provider=provider, area_slug=slug, supplier_key=supplier,

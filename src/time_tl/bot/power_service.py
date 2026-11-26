@@ -474,14 +474,6 @@ class PowerUx:
         value = await self.port.day(actor, selected, kind)
         if not isinstance(value, PowerScheduleView):
             raise ValueError("invalid power schedule view")
-        status = value.source_status
-        if status is SourceStatus.FRESH and (
-            value.last_success_at is None
-            or not 0
-            <= (now - aware(value.last_success_at)).total_seconds()
-            <= self.stale_after_seconds
-        ):
-            status = SourceStatus.STALE
         schedule = value.schedule
         if schedule is not None and (
             schedule.local_date != selected
@@ -490,7 +482,18 @@ class PowerUx:
             or schedule.group_id != value.group_id
         ):
             raise ValueError("power cache scope mismatch")
-        return value, status
+        return value, self._schedule_status(value, now)
+
+    def _schedule_status(self, value: PowerScheduleView, now: datetime) -> SourceStatus:
+        if value.source_status is not SourceStatus.FRESH:
+            return value.source_status
+        if value.last_success_at is None:
+            return SourceStatus.STALE
+        stamps = (value.last_success_at, value.source_checked_at)
+        if any(stamp is not None and not 0 <= (now - aware(stamp)).total_seconds()
+               <= self.stale_after_seconds for stamp in stamps):
+            return SourceStatus.STALE
+        return SourceStatus.FRESH
 
     async def card(
         self, actor: int, selected: date, provider: PowerProvider, group: str,
@@ -499,12 +502,17 @@ class PowerUx:
         from .power_card import render_power_png
         from .power_card_model import prepare_card
 
-        now = aware(self.clock())
-        value, status = await self._schedule_view(actor, selected, ScheduleKind.CONFIRMED_DAY, now)
-        if value.provider is not provider or value.group_id != group:
-            return None
         async with self._card_rendering:
-            card = prepare_card(value, selected, status, self.clock(), language)
+            now = aware(self.clock())
+            value, status = await self._schedule_view(
+                actor, selected, ScheduleKind.CONFIRMED_DAY, now,
+            )
+            if value.provider is not provider or value.group_id != group:
+                return None
+            created = aware(self.clock())
+            if status is SourceStatus.FRESH:
+                status = self._schedule_status(value, created)
+            card = prepare_card(value, selected, status, created, language)
             png = await asyncio.to_thread(render_power_png, card)
         caption = "Alerts Energy · https://alerts.energy" if (
             value.source_kind is PowerSourceKind.ALERTS_ENERGY_API
