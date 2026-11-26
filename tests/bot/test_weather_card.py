@@ -168,7 +168,7 @@ def test_met_optional_metrics_and_existing_hash_stability():
     expires = NOW + timedelta(hours=1)
     snapshot = normalize_met(json.dumps(raw).encode(), point, NOW, expires)
     assert snapshot.hours[0].metrics == WeatherMetrics(68, 315, 1006.6, 2)
-    fields["relative_humidity"] = 120
+    fields["relative_humidity"] = 10**400
     fields["ultraviolet_index_clear_sky"] = None
     partial = normalize_met(json.dumps(raw).encode(), point, NOW, expires)
     assert partial.status is ForecastStatus.FRESH

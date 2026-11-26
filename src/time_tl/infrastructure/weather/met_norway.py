@@ -135,7 +135,7 @@ def normalize_met(
             ) -> float | None:
                 try:
                     value = number(key, source, unit)
-                except ValueError:
+                except (ValueError, OverflowError):
                     return None
                 return value if value is not None and low <= value <= high else None
 
