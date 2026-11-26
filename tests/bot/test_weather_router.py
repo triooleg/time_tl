@@ -298,6 +298,7 @@ async def test_telegram_callback_formats_and_escapes_forecast_with_accessible_li
     assert not any(label in args[0] for label in ("https://", "MET Norway", "OpenStreetMap"))
     buttons = [button for row in kwargs["reply_markup"].inline_keyboard for button in row]
     assert [(button.text, button.callback_data) for button in buttons] == [
+        ("🖼 Прогноз у вигляді зображення", "wt:card:today"),
         ("ℹ️ Джерела та ліцензії", "wt:sources"),
         ("⬅️ Погода", "menu:weather"),
     ]

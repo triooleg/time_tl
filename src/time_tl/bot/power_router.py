@@ -10,6 +10,7 @@ from typing import Any
 
 from time_tl.domain.power_outages.models import PowerProvider, ScheduleKind
 
+from .card_upload import answer_png
 from .models import Button, View
 from .power_service import PowerPreviewExpired, PowerUx, unavailable_view
 
@@ -18,7 +19,7 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
     from aiogram import BaseMiddleware, F, Router
     from aiogram.fsm.context import FSMContext
     from aiogram.fsm.state import State, StatesGroup
-    from aiogram.types import BufferedInputFile, CallbackQuery, Message
+    from aiogram.types import CallbackQuery, Message
 
     from .aiogram_adapter import _answer, _callback_user_id, _edit, _message_user_id
 
@@ -162,9 +163,8 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
             await callback.answer()
             if current_operation(actor, ticket):
                 png, caption = picture
-                await message.answer_photo(
-                    BufferedInputFile(png, filename="time-tl-power-schedule.png"),
-                    caption=caption,
+                await answer_png(
+                    message, png, filename="time-tl-power-schedule.png", caption=caption,
                 )
             return
         await _edit(callback, view)

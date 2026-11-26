@@ -17,7 +17,13 @@ from typing import Any
 
 import httpx
 
-from time_tl.domain.weather import ForecastHour, ForecastSnapshot, ForecastStatus, WeatherPoint
+from time_tl.domain.weather import (
+    ForecastHour,
+    ForecastSnapshot,
+    ForecastStatus,
+    WeatherMetrics,
+    WeatherPoint,
+)
 
 ENDPOINT = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 
@@ -124,6 +130,15 @@ def normalize_met(
                     raise ValueError("invalid_number")
                 return float(value)
 
+            def optional(
+                key: str, unit: str, low: float, high: float, source: dict[str, Any] = instant,
+            ) -> float | None:
+                try:
+                    value = number(key, source, unit)
+                except ValueError:
+                    return None
+                return value if value is not None and low <= value <= high else None
+
             hour = ForecastHour(
                 forecast_at=_date(row["time"]),
                 temperature_c=number("air_temperature", instant, "celsius"),
@@ -133,6 +148,12 @@ def normalize_met(
                 wind_gust_ms=number("wind_speed_of_gust", instant, "m/s"),
                 weather_code=one.get("summary", {}).get("symbol_code"),
                 cloud_cover_percent=number("cloud_area_fraction", instant, "%"),
+                metrics=WeatherMetrics(
+                    humidity=optional("relative_humidity", "%", 0, 100),
+                    wind_from_degrees=optional("wind_from_direction", "degrees", 0, 360),
+                    sea_level_pressure_hpa=optional("air_pressure_at_sea_level", "hPa", 300, 1200),
+                    clear_sky_uv=optional("ultraviolet_index_clear_sky", "1", 0, 30),
+                ),
             )
             # No 6h-to-1h interpolation, snowfall conversion, or invented probability.
             hours.append(hour)

@@ -82,7 +82,24 @@ class PostgresWeatherBotPort:
         collection_enabled = configuration.enabled and configuration.terms_approved
         if row is None or not _weather_point(row).approved():
             return WeatherContext("", False, collection_enabled=collection_enabled)
-        return WeatherContext(row.locality_name, True, str(row.id), collection_enabled)
+        return WeatherContext(
+            row.locality_name, True, str(row.id), collection_enabled, row.region_id,
+        )
+
+    async def card_region(self, context: WeatherContext) -> str | None:
+        from time_tl.infrastructure.db.territories import PostgresTerritoryCatalogRepository
+
+        if context.region_id is None:
+            return None
+        try:
+            path = await PostgresTerritoryCatalogRepository(self.factory).get_path(
+                provider="alerts_in_ua", region_id=context.region_id,
+            )
+        except LookupError:
+            return None
+        if not path or path[-1].region_id != context.region_id or path[0].kind != "OBLAST":
+            return None
+        return path[0].name
 
     @staticmethod
     def _view(value: Any) -> WeatherUiPreferences:

@@ -25,6 +25,7 @@ from time_tl.domain.weather import (
     ForecastSnapshot,
     ForecastStatus,
     WeatherChangeDetector,
+    WeatherMetrics,
     WeatherPoint,
     WeatherThresholds,
     aware,
@@ -50,6 +51,7 @@ SOURCE_STATE_KEY = "weather_source_permission:met_norway"
 FAILURE_PREFIX = "weather_failure:"
 POINT_IDENTITY_PREFIX = "weather_point_identity:"
 POINT_REQUEST_PREFIX = "weather_point_request:"
+POINT_METRICS_PREFIX = "weather_card_metrics:"
 AuthorityGuard = Callable[[AsyncSession, datetime], Awaitable[None]]
 
 
@@ -263,6 +265,13 @@ async def _lock_demand(session: AsyncSession, point_id: UUID, now: datetime) -> 
     raise WeatherProviderError("DEMAND_REMOVED")
 
 
+def _metrics_at(values: dict[str, Any], at: datetime) -> WeatherMetrics:
+    try:
+        return WeatherMetrics(**values.get(_clock(at).isoformat(), {}))
+    except (TypeError, ValueError):
+        return WeatherMetrics()
+
+
 async def _previous(session: AsyncSession, point_id: UUID) -> ForecastSnapshot | None:
     row = await session.scalar(
         select(WeatherForecastSnapshot)
@@ -275,6 +284,12 @@ async def _previous(session: AsyncSession, point_id: UUID) -> ForecastSnapshot |
     )
     if row is None:
         return None
+    sidecar = await session.get(RuntimeSetting, POINT_METRICS_PREFIX + str(point_id))
+    values = sidecar.value if sidecar and isinstance(sidecar.value, dict) else {}
+    metrics = values.get("hours") if (
+        values.get("hash") == row.forecast_hash
+        and values.get("updated") == _clock(row.provider_updated_at).isoformat()
+    ) else None
     hours = (
         (
             await session.execute(
@@ -293,7 +308,11 @@ async def _previous(session: AsyncSession, point_id: UUID) -> ForecastSnapshot |
         row.provider_updated_at,
         row.expires_at,
         tuple(
-            ForecastHour(**{item.name: getattr(hour, item.name) for item in fields(ForecastHour)})
+            ForecastHour(
+                **{item.name: getattr(hour, item.name) for item in fields(ForecastHour)
+                   if item.name != "metrics"},
+                metrics=_metrics_at(metrics if isinstance(metrics, dict) else {}, hour.forecast_at),
+            )
             for hour in hours
         ),
         ForecastStatus(row.status),
@@ -447,7 +466,9 @@ class PostgresWeatherStorage:
                 session.add(row)
                 await session.flush()
                 for hour in snapshot.hours:
-                    session.add(WeatherForecastHour(snapshot_id=row.id, **asdict(hour)))
+                    values = asdict(hour)
+                    del values["metrics"]
+                    session.add(WeatherForecastHour(snapshot_id=row.id, **values))
             row.forecast_run_id = self._run_id
             for name in (
                 "fetched_at",
@@ -459,6 +480,21 @@ class PostgresWeatherStorage:
             ):
                 setattr(row, name, getattr(snapshot, name))
             row.status = snapshot.status.value
+            card_metrics = {
+                "hash": snapshot.forecast_hash,
+                "updated": snapshot.provider_updated_at.isoformat(),
+                "hours": {hour.forecast_at.isoformat(): asdict(hour.metrics)
+                          for hour in snapshot.hours if hour.metrics != WeatherMetrics()},
+            }
+            await session.execute(
+                insert(RuntimeSetting).values(
+                    key=POINT_METRICS_PREFIX + str(point_id), value=card_metrics,
+                    updated_by="weather-worker",
+                ).on_conflict_do_update(
+                    index_elements=[RuntimeSetting.key],
+                    set_={"value": card_metrics, "updated_at": now},
+                )
+            )
             await session.flush()
             known = frozenset(
                 (

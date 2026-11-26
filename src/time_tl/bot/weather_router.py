@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from time_tl.domain.weather import ForecastSnapshot
 
+from .card_upload import answer_png
 from .models import Button, View
 from .weather_presentation import DEFAULT_GUST_DISPLAY_MS, render_forecast, short_weather_locality
 
@@ -57,10 +58,12 @@ class WeatherContext:
     has_precise_point: bool
     point_id: str | None = None
     collection_enabled: bool = True
+    region_id: str | None = None
 
 
 class WeatherBotPort(Protocol):
     async def context(self, actor: int) -> WeatherContext: ...
+    async def card_region(self, context: WeatherContext) -> str | None: ...
     async def preferences(self, actor: int) -> WeatherUiPreferences: ...
     async def snapshot(self, actor: int) -> ForecastSnapshot | None: ...
     async def request_forecast(self, actor: int) -> WeatherUiPreferences: ...
@@ -84,6 +87,7 @@ class WeatherUx:
     ) -> None:
         self.port, self.notifications_available, self.clock = port, notifications_available, clock
         self.gust_threshold = gust_threshold
+        self._card_rendering = asyncio.Lock()
 
     async def home(self, actor: int) -> View:
         context = await self.port.context(actor)
@@ -128,34 +132,65 @@ class WeatherUx:
             ),
         )
 
-    async def forecast(self, actor: int, mode: str) -> View:
-        if mode not in {"now", "today", "tomorrow", "three"}:
-            raise ValueError("unknown_weather_view")
+    async def _forecast_input(self, actor: int) -> tuple[WeatherContext, ForecastSnapshot] | View:
         context = await self.port.context(actor)
         prefs = await self.port.preferences(actor)
         if not context.has_precise_point or not prefs.forecast_requested:
             return await self.home(actor)
         snapshot = await self.port.snapshot(actor)
-        now = self.clock()
         if snapshot is None:
             if not context.collection_enabled:
                 return View("🌤 Прогноз поки недоступний.", BACK)
             return View("🌤 Прогноз для вашої території готується. Спробуйте трохи пізніше.", BACK)
         if context.point_id is None or snapshot.point_id != context.point_id:
             return View("Територію змінено. Відкрийте прогноз знову.", BACK)
-        if not snapshot.usable(now):
+        if not snapshot.usable(self.clock()):
             return View(
                 "⚠️ Прогноз тимчасово недоступний або застарів. "
                 "Це не означає відсутності погодних явищ.",
                 BACK,
             )
+        return context, snapshot
+
+    async def forecast(self, actor: int, mode: str) -> View:
+        if mode not in {"now", "today", "tomorrow", "three"}:
+            raise ValueError("unknown_weather_view")
+        weather = await self._forecast_input(actor)
+        if isinstance(weather, View):
+            return weather
+        context, snapshot = weather
+        now = self.clock()
+        rows: tuple[tuple[Button, ...], ...] = (SOURCES,) + BACK
+        if mode in {"now", "today", "tomorrow"}:
+            card_mode = "tomorrow" if mode == "tomorrow" else "today"
+            rows = ((Button("🖼 Прогноз у вигляді зображення", f"wt:card:{card_mode}"),),) + rows
         return View(
             render_forecast(
                 snapshot, context.locality, now, mode, gust_threshold=self.gust_threshold
             ),
-            (SOURCES,) + BACK,
+            rows,
             parse_mode="HTML",
         )
+
+    async def card(self, actor: int, mode: str, language: str | None) -> bytes | View:
+        from .weather_card import render_weather_png
+        from .weather_card_model import make_weather_card
+
+        if mode not in {"today", "tomorrow"}:
+            raise ValueError("invalid_weather_card_mode")
+        async with self._card_rendering:
+            weather = await self._forecast_input(actor)
+            if isinstance(weather, View):
+                return weather
+            context, snapshot = weather
+            region = await self.port.card_region(context) if context.region_id is not None else None
+            model = make_weather_card(
+                snapshot, context.locality, region, self.clock(), tomorrow=mode == "tomorrow",
+                language=language, gust_limit=self.gust_threshold,
+            )
+            if model is not None:
+                return await asyncio.to_thread(render_weather_png, model)
+        return await self.forecast(actor, mode)
 
     async def settings(self, actor: int) -> View:
         context = await self.port.context(actor)
@@ -214,10 +249,11 @@ class WeatherUx:
 
 def build_weather_router(ux: WeatherUx, *, router: Any) -> None:
     from aiogram import F, Router
+    from aiogram.exceptions import TelegramBadRequest
     from aiogram.fsm.context import FSMContext
-    from aiogram.types import CallbackQuery
+    from aiogram.types import CallbackQuery, Message
 
-    from .aiogram_adapter import _callback_user_id, _edit
+    from .aiogram_adapter import _answer, _callback_user_id, _edit
 
     selected: Router = router
 
@@ -225,6 +261,8 @@ def build_weather_router(ux: WeatherUx, *, router: Any) -> None:
     @selected.callback_query(F.data.startswith("wt:"))
     async def weather_action(callback: CallbackQuery, state: FSMContext) -> None:
         actor = _callback_user_id(callback)
+        picture: bytes | None = None
+        card_mode: str | None = None
         try:
             if (
                 callback.message is None
@@ -249,6 +287,13 @@ def build_weather_router(ux: WeatherUx, *, router: Any) -> None:
                     view = await ux.home(actor)
                 elif raw in {"wt:now", "wt:today", "wt:tomorrow", "wt:three"}:
                     view = await ux.forecast(actor, raw.split(":")[1])
+                elif raw in {"wt:card:today", "wt:card:tomorrow"}:
+                    card_mode = raw.rsplit(":", 1)[-1]
+                    result = await ux.card(actor, card_mode, callback.from_user.language_code)
+                    if isinstance(result, View):
+                        view = result
+                    else:
+                        picture = result
                 elif raw == "wt:settings":
                     view = await ux.settings(actor)
                 elif raw == "wt:sources":
@@ -297,5 +342,25 @@ def build_weather_router(ux: WeatherUx, *, router: Any) -> None:
                         raise ValueError("invalid_weather_callback")
                     view = await ux.settings(actor)
         except Exception:
-            view = View("⚠️ Дію не виконано. Спробуйте відкрити погоду знову.", BACK)
+            if card_mode:
+                try:
+                    async with asyncio.timeout(5):
+                        view = await ux.forecast(actor, card_mode)
+                except Exception:
+                    view = View("⚠️ Прогноз поки недоступний.", BACK)
+            else:
+                view = View("⚠️ Дію не виконано. Спробуйте відкрити погоду знову.", BACK)
+        if picture is not None and card_mode:
+            if not isinstance(callback.message, Message):
+                await callback.answer("Картка прогнозу поки недоступна.", show_alert=True)
+                return
+            await callback.answer()
+            try:
+                await answer_png(
+                    callback.message, picture, filename="time-tl-weather.png",
+                    caption="MET Norway · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/",
+                )
+            except TelegramBadRequest:
+                await _answer(callback.message, await ux.forecast(actor, card_mode))
+            return
         await _edit(callback, view)

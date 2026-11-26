@@ -31,12 +31,18 @@ from .models import (
     WeatherForecastSnapshot,
     WeatherLocation,
 )
-from .weather import FAILURE_PREFIX, POINT_IDENTITY_PREFIX, POINT_REQUEST_PREFIX, PROVIDER
+from .weather import (
+    FAILURE_PREFIX,
+    POINT_IDENTITY_PREFIX,
+    POINT_METRICS_PREFIX,
+    POINT_REQUEST_PREFIX,
+    PROVIDER,
+)
 from .weather_configuration import SETTING, WeatherConfiguration
 
 UNUSED_PREFIX = "weather_unused_since:"
 CURSOR_KEY = "weather_retention_cursor"
-POINT_PREFIXES = (FAILURE_PREFIX, POINT_IDENTITY_PREFIX, POINT_REQUEST_PREFIX)
+POINT_PREFIXES = (FAILURE_PREFIX, POINT_IDENTITY_PREFIX, POINT_REQUEST_PREFIX, POINT_METRICS_PREFIX)
 
 
 @dataclass(frozen=True)

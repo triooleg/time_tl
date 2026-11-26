@@ -28,6 +28,23 @@ class WeatherPoint:
 
 
 @dataclass(frozen=True)
+class WeatherMetrics:
+    """Дополнительные параметры для карточки, отдельно от правил уведомлений."""
+
+    humidity: float | None = None
+    wind_from_degrees: float | None = None
+    sea_level_pressure_hpa: float | None = None
+    clear_sky_uv: float | None = None
+
+    def __post_init__(self) -> None:
+        ranges = ((self.humidity, 0, 100), (self.wind_from_degrees, 0, 360),
+                  (self.sea_level_pressure_hpa, 300, 1200), (self.clear_sky_uv, 0, 30))
+        if any(value is not None and (type(value) not in (int, float) or not low <= value <= high)
+               for value, low, high in ranges):
+            raise ValueError("invalid_display_weather_metrics")
+
+
+@dataclass(frozen=True)
 class ForecastHour:
     forecast_at: datetime
     temperature_c: float | None = None
@@ -39,12 +56,13 @@ class ForecastHour:
     weather_code: str | None = None
     cloud_cover_percent: float | None = None
     feels_like_c: float | None = None
+    metrics: WeatherMetrics = WeatherMetrics()
 
     def __post_init__(self) -> None:
         aware(self.forecast_at)
         object.__setattr__(self, "forecast_at", self.forecast_at.astimezone(UTC))
         for key, value in asdict(self).items():
-            if key in {"forecast_at", "weather_code"} or value is None:
+            if key in {"forecast_at", "weather_code", "metrics"} or value is None:
                 continue
             if (
                 isinstance(value, bool)
@@ -97,7 +115,12 @@ class ForecastSnapshot:
 
     @property
     def forecast_hash(self) -> str:
-        body = [{**asdict(h), "forecast_at": h.forecast_at.isoformat()} for h in self.hours]
+        body = [
+            {key: value for key, value in asdict(hour).items() if key != "metrics"}
+            for hour in self.hours
+        ]
+        for values, hour in zip(body, self.hours, strict=True):
+            values["forecast_at"] = hour.forecast_at.isoformat()
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
     def usable(self, now: datetime) -> bool:

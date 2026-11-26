@@ -14,6 +14,7 @@ from time_tl.domain.weather import (
     ForecastRun,
     ForecastSnapshot,
     ForecastStatus,
+    WeatherMetrics,
     WeatherPoint,
 )
 from time_tl.infrastructure.db import weather as db
@@ -604,8 +605,13 @@ async def test_opt_in_real_postgres_transactions_and_first_insert():
         winner = competitors[next(i for i, value in enumerate(results) if value is None)]
         winner._run_id = repo._run_id
         await winner.authorize_source_request(point, NOW)
-        await winner.save(forecast())
-        assert await db.PostgresWeatherStorage(factory).previous(str(POINT)) == forecast()
+        sample = forecast()
+        rich = replace(sample, hours=(replace(sample.hours[0], metrics=WeatherMetrics(
+            humidity=68, wind_from_degrees=315, sea_level_pressure_hpa=1006.6,
+        )),))
+        assert rich.forecast_hash == sample.forecast_hash
+        await winner.save(rich)
+        assert await db.PostgresWeatherStorage(factory).previous(str(POINT)) == rich
         await winner.save(forecast(fetched=NOW + timedelta(minutes=1)))
         async with factory() as session:
             assert len((await session.scalars(select(WeatherForecastSnapshot))).all()) == 1

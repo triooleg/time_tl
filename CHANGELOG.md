@@ -6,6 +6,11 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post6 — 2026-11-26
+
+- Add PNG weather cards with four time periods and an hourly forecast using cached data.
+- Keep optional humidity, wind direction, pressure and clear-sky UV alongside the existing forecast without changing collection intervals or notification rules.
+
 ## 0.2.5.post5 — 2026-11-26
 
 - Export the fresh daily outage schedule as a PNG in Telegram. The bot creates the image in memory from cached data and leaves the photo in the chat.
