@@ -217,10 +217,11 @@ async def test_restart_seven_days_after_observed_loss_purges_cache_and_private_p
     store.now = NOW + timedelta(days=7)
     restarted = retention.PostgresWeatherRetention(store)
     result = await restarted._point(POINT, store.now, CONFIG, 200)
-    assert result["snapshots_deleted"] == 1 and result["metadata_deleted"] == 4
+    assert result["snapshots_deleted"] == 1 and result["metadata_deleted"] == 5
     assert not store.rows[WeatherForecastSnapshot]
     assert len(store.rows[WeatherLocation]) == 1
     assert store.setting(retention.UNUSED_PREFIX + str(POINT)) is None
+    assert store.setting(retention.POINT_METRICS_PREFIX + str(POINT)) is None
 
 
 async def test_reactivation_resets_loss_clock_and_preserves_latest(store):
