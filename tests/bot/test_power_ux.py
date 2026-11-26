@@ -126,7 +126,7 @@ async def test_power_card_button_uploads_fresh_memory_png_only_to_own_chat():
     assert photo.chat_id == 1 and photo.photo.filename.endswith(".png")
     with Image.open(BytesIO(photo.photo.data)) as image:
         assert image.format == "PNG"
-        assert image.width == 840 and image.height > 500
+        assert image.width == 1080 and image.height > 900
         image.verify()
     assert len(calls(EditMessageText)) == 1
 
@@ -134,9 +134,11 @@ async def test_power_card_button_uploads_fresh_memory_png_only_to_own_chat():
     await tap(button.callback_data, 4, chat_message=message.model_copy(
         update={"chat": Chat(id=-1, type="group")},
     ))
+    assert len(calls(SendPhoto)) == 1
     port.view = replace(port.view, last_success_at=NOW - timedelta(hours=1))
     await tap(button.callback_data, 5)
-    assert len(calls(SendPhoto)) == 1
+    assert len(calls(SendPhoto)) == 2
+    assert calls(SendPhoto)[1].photo.data != photo.photo.data
     assert len(port.days) == 4
     await dispatcher.storage.close()
 

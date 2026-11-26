@@ -307,3 +307,5 @@ class PowerScheduleView:
     error_code: str | None = None
     source_kind: PowerSourceKind = PowerSourceKind.OFFICIAL
     source_url: str | None = None
+    region_name: str | None = None
+    source_updated_at: datetime | None = None

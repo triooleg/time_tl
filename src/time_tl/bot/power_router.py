@@ -69,7 +69,7 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
         actor = _callback_user_id(callback)
         ticket = begin_operation(actor)
         card_requested = False
-        picture: bytes | None = None
+        picture: tuple[bytes, str | None] | None = None
         try:
             if (
                 callback.message is None
@@ -142,6 +142,7 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
                         picture = await ux.card(
                             actor, date.fromisoformat(pieces[2]),
                             PowerProvider(pieces[3]), pieces[4],
+                            callback.from_user.language_code,
                         )
                     else:
                         raise ValueError("unknown power action")
@@ -160,9 +161,10 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
                 return
             await callback.answer()
             if current_operation(actor, ticket):
+                png, caption = picture
                 await message.answer_photo(
-                    BufferedInputFile(picture, filename="time-tl-power-schedule.png"),
-                    caption="⚡ Графік відключень · Time TL",
+                    BufferedInputFile(png, filename="time-tl-power-schedule.png"),
+                    caption=caption,
                 )
             return
         await _edit(callback, view)

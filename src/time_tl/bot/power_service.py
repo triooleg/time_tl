@@ -113,6 +113,7 @@ class PowerUx:
         if capacity < 1 or stale_after_seconds < 1:
             raise ValueError("invalid power UX limits")
         self.port, self.clock = port, clock
+        self._card_rendering = asyncio.Semaphore(2)
         self.stale_after_seconds, self.capacity = stale_after_seconds, capacity
         self.default_outage_lead = validate_lead(default_outage_lead)
         self.default_restore_lead = validate_lead(default_restore_lead)
@@ -493,47 +494,22 @@ class PowerUx:
 
     async def card(
         self, actor: int, selected: date, provider: PowerProvider, group: str,
-    ) -> bytes | None:
+        language: str | None = None,
+    ) -> tuple[bytes, str | None] | None:
         from .power_card import render_power_png
+        from .power_card_model import prepare_card
 
         now = aware(self.clock())
         value, status = await self._schedule_view(actor, selected, ScheduleKind.CONFIRMED_DAY, now)
-        schedule = value.schedule
-        if (
-            status is not SourceStatus.FRESH or schedule is None or value.last_success_at is None
-            or value.provider is not provider or value.group_id != group
-        ):
+        if value.provider is not provider or value.group_id != group:
             return None
-        if schedule.publication_status not in {
-            PowerPublicationStatus.PLANNED, PowerPublicationStatus.REFERENCE_ONLY,
-        } or not schedule.intervals:
-            return None
-        reference = schedule.publication_status is PowerPublicationStatus.REFERENCE_ONLY
-        labels = {
-            PowerState.OUTAGE_CONFIRMED: "За графіком",
-            PowerState.POSSIBLE_OUTAGE: "Можливе",
-        }
-        intervals = tuple(
-            (
-                _time_range(interval, selected),
-                "Опубліковано" if reference else labels[interval.state],
-            )
-            for interval in schedule.intervals if interval.state in labels
-        )
-        incomplete = any(
-            interval.state in {PowerState.UNKNOWN, PowerState.NO_SCHEDULE}
-            for interval in schedule.intervals
-        )
-        if not intervals and incomplete:
-            return None
-        return await asyncio.to_thread(
-            render_power_png, provider=value.provider.label, group=value.group_id,
-            day=selected.strftime("%d.%m.%Y"),
-            updated=value.last_success_at.astimezone(KYIV).strftime("%d.%m.%Y %H:%M"),
-            intervals=intervals, reference_only=reference, incomplete=incomplete,
-            source="Дані: Alerts Energy · alerts.energy"
-            if value.source_kind is PowerSourceKind.ALERTS_ENERGY_API else None,
-        )
+        async with self._card_rendering:
+            card = prepare_card(value, selected, status, self.clock(), language)
+            png = await asyncio.to_thread(render_power_png, card)
+        caption = "Alerts Energy · https://alerts.energy" if (
+            value.source_kind is PowerSourceKind.ALERTS_ENERGY_API
+        ) else None
+        return png, caption
 
     async def schedule(
         self, actor: int, selected: date, kind: ScheduleKind, page: int = 0, *,
@@ -562,7 +538,6 @@ class PowerUx:
         ]
         schedule = value.schedule
         display: tuple[PowerInterval, ...] = ()
-        card_ready = False
         reference_only = (schedule is not None
                           and schedule.publication_status is PowerPublicationStatus.REFERENCE_ONLY)
         if schedule is None and value.error_code == "MAP_GROUP_PENDING":
@@ -597,7 +572,6 @@ class PowerUx:
                 interval.state is PowerState.POWER_EXPECTED for interval in schedule.intervals
             )
             if display:
-                card_ready = True
                 if reference_only:
                     lines.append(
                         "⚠️ Через додаткові обмеження фактичний час може відрізнятися від графіка."
@@ -625,7 +599,6 @@ class PowerUx:
                         "Час може змінюватися. Графік не гарантує фактичної наявності світла."
                     )
             elif all_expected:
-                card_ready = True
                 label = (
                     "Сьогодні"
                     if selected == today
@@ -652,7 +625,7 @@ class PowerUx:
                 Button("📆 Завтра", f"pw:day:{today + timedelta(days=1)}:d:0"),
             ),
         ]
-        if card_enabled and card_ready and kind is ScheduleKind.CONFIRMED_DAY:
+        if card_enabled and kind is ScheduleKind.CONFIRMED_DAY:
             action = f"pw:card:{selected}:{value.provider.value}:{value.group_id}"
             rows.insert(0, (Button("🖼 Картка графіка", action),))
         if len(display) > 20:
