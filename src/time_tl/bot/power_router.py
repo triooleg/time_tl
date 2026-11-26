@@ -18,7 +18,7 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
     from aiogram import BaseMiddleware, F, Router
     from aiogram.fsm.context import FSMContext
     from aiogram.fsm.state import State, StatesGroup
-    from aiogram.types import CallbackQuery, Message
+    from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
     from .aiogram_adapter import _answer, _callback_user_id, _edit, _message_user_id
 
@@ -68,6 +68,8 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
     async def power_action(callback: CallbackQuery, state: FSMContext) -> None:
         actor = _callback_user_id(callback)
         ticket = begin_operation(actor)
+        card_requested = False
+        picture: bytes | None = None
         try:
             if (
                 callback.message is None
@@ -133,6 +135,13 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
                             if pieces[3] == "d"
                             else ScheduleKind.FORECAST_WEEK,
                             int(pieces[4]),
+                            card_enabled=True,
+                        )
+                    elif action == "card" and len(pieces) == 5:
+                        card_requested = True
+                        picture = await ux.card(
+                            actor, date.fromisoformat(pieces[2]),
+                            PowerProvider(pieces[3]), pieces[4],
                         )
                     else:
                         raise ValueError("unknown power action")
@@ -143,6 +152,18 @@ def build_power_router(ux: PowerUx, *, router: Any) -> None:
             view = unavailable_view()
         if not current_operation(actor, ticket):
             await callback.answer()
+            return
+        if card_requested:
+            message = callback.message
+            if picture is None or not isinstance(message, Message):
+                await callback.answer("Картка графіка поки недоступна.", show_alert=True)
+                return
+            await callback.answer()
+            if current_operation(actor, ticket):
+                await message.answer_photo(
+                    BufferedInputFile(picture, filename="time-tl-power-schedule.png"),
+                    caption="⚡ Графік відключень · Time TL",
+                )
             return
         await _edit(callback, view)
 

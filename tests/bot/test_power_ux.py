@@ -3,13 +3,16 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.base import StorageKey
+from aiogram.methods import EditMessageText, SendPhoto
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from PIL import Image
 
 from time_tl.bot.async_service import AsyncTelegramApplication, build_async_router
 from time_tl.bot.models import NotificationMode
@@ -80,6 +83,62 @@ class FakePowerPort:
 
 def callbacks(view):
     return [b.callback_data for row in view.rows for b in row]
+
+
+async def test_power_card_button_uploads_fresh_memory_png_only_to_own_chat():
+    from aiogram import Router
+
+    from time_tl.bot.power_router import build_power_router
+
+    start, end = day_bounds(NOW.date())
+    schedule = PowerDaySchedule(
+        PowerProvider.DTEK, "6.1", NOW.date(), ScheduleKind.CONFIRMED_DAY,
+        (
+            PowerInterval("6.1", start, start + timedelta(hours=2), PowerState.POSSIBLE_OUTAGE),
+            PowerInterval("6.1", start + timedelta(hours=2), end, PowerState.UNKNOWN),
+        ),
+        publication_status=PowerPublicationStatus.REFERENCE_ONLY,
+    )
+    port = FakePowerPort()
+    port.view = PowerScheduleView(PowerProvider.DTEK, "6.1", SourceStatus.FRESH, NOW, NOW, schedule)
+    ux = PowerUx(port, clock=lambda: NOW)
+    dispatcher, router = Dispatcher(), Router()
+    build_power_router(ux, router=router)
+    dispatcher.include_router(router)
+    session = AsyncMock(return_value=True)
+    bot = Bot("123456:LOCAL_TEST_ONLY_NOT_REAL", session=session)
+    actor = User(id=1, is_bot=False, first_name="Test")
+    message = Message(message_id=1, date=NOW, chat=Chat(id=1, type="private"), from_user=actor)
+
+    async def tap(data, index, *, chat_message=message):
+        callback = CallbackQuery(id=str(index), from_user=actor, chat_instance="local",
+                                 message=chat_message, data=data)
+        await dispatcher.feed_update(bot, Update(update_id=index, callback_query=callback))
+
+    def calls(kind):
+        return [call.args[1] for call in session.await_args_list if isinstance(call.args[1], kind)]
+
+    await tap(f"pw:day:{NOW.date()}:d:0", 1)
+    button = calls(EditMessageText)[0].reply_markup.inline_keyboard[0][0]
+    assert button.text == "🖼 Картка графіка"
+    await tap(button.callback_data, 2)
+    photo, = calls(SendPhoto)
+    assert photo.chat_id == 1 and photo.photo.filename.endswith(".png")
+    with Image.open(BytesIO(photo.photo.data)) as image:
+        assert image.format == "PNG"
+        assert image.width == 840 and image.height > 500
+        image.verify()
+    assert len(calls(EditMessageText)) == 1
+
+    await tap(button.callback_data.replace("6.1", "6.2"), 3)
+    await tap(button.callback_data, 4, chat_message=message.model_copy(
+        update={"chat": Chat(id=-1, type="group")},
+    ))
+    port.view = replace(port.view, last_success_at=NOW - timedelta(hours=1))
+    await tap(button.callback_data, 5)
+    assert len(calls(SendPhoto)) == 1
+    assert len(port.days) == 4
+    await dispatcher.storage.close()
 
 
 async def test_group_waiting_for_cache_has_specific_message():

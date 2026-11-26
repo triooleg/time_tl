@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from time_tl.domain.power_outages.models import (
     PowerProvider,
     PowerPublicationStatus,
     PowerScheduleView,
+    PowerSourceKind,
     PowerState,
     PowerSubscription,
     ScheduleKind,
@@ -458,15 +460,16 @@ class PowerUx:
         home = await self.home(actor)
         return replace(home, text="✅ Налаштування електроенергії збережено.\n\n" + home.text)
 
-    async def schedule(self, actor: int, selected: date, kind: ScheduleKind, page: int = 0) -> View:
-        now = aware(self.clock())
+    async def _schedule_view(
+        self, actor: int, selected: date, kind: ScheduleKind, now: datetime,
+    ) -> tuple[PowerScheduleView, SourceStatus]:
         if kind is ScheduleKind.FORECAST_WEEK and not self.forecast_available:
             raise ValueError("power forecast not available")
         today = now.astimezone(KYIV).date()
         if not self.forecast_available and selected not in {today, today + timedelta(days=1)}:
             raise ValueError("power date not available")
-        if type(page) is not int or not 0 <= page <= 10 or abs((selected - today).days) > 14:
-            raise ValueError("invalid power schedule page")
+        if abs((selected - today).days) > 14:
+            raise ValueError("invalid power schedule date")
         value = await self.port.day(actor, selected, kind)
         if not isinstance(value, PowerScheduleView):
             raise ValueError("invalid power schedule view")
@@ -478,6 +481,69 @@ class PowerUx:
             <= self.stale_after_seconds
         ):
             status = SourceStatus.STALE
+        schedule = value.schedule
+        if schedule is not None and (
+            schedule.local_date != selected
+            or schedule.schedule_type is not kind
+            or schedule.provider is not value.provider
+            or schedule.group_id != value.group_id
+        ):
+            raise ValueError("power cache scope mismatch")
+        return value, status
+
+    async def card(
+        self, actor: int, selected: date, provider: PowerProvider, group: str,
+    ) -> bytes | None:
+        from .power_card import render_power_png
+
+        now = aware(self.clock())
+        value, status = await self._schedule_view(actor, selected, ScheduleKind.CONFIRMED_DAY, now)
+        schedule = value.schedule
+        if (
+            status is not SourceStatus.FRESH or schedule is None or value.last_success_at is None
+            or value.provider is not provider or value.group_id != group
+        ):
+            return None
+        if schedule.publication_status not in {
+            PowerPublicationStatus.PLANNED, PowerPublicationStatus.REFERENCE_ONLY,
+        } or not schedule.intervals:
+            return None
+        reference = schedule.publication_status is PowerPublicationStatus.REFERENCE_ONLY
+        labels = {
+            PowerState.OUTAGE_CONFIRMED: "За графіком",
+            PowerState.POSSIBLE_OUTAGE: "Можливе",
+        }
+        intervals = tuple(
+            (
+                _time_range(interval, selected),
+                "Опубліковано" if reference else labels[interval.state],
+            )
+            for interval in schedule.intervals if interval.state in labels
+        )
+        incomplete = any(
+            interval.state in {PowerState.UNKNOWN, PowerState.NO_SCHEDULE}
+            for interval in schedule.intervals
+        )
+        if not intervals and incomplete:
+            return None
+        return await asyncio.to_thread(
+            render_power_png, provider=value.provider.label, group=value.group_id,
+            day=selected.strftime("%d.%m.%Y"),
+            updated=value.last_success_at.astimezone(KYIV).strftime("%d.%m.%Y %H:%M"),
+            intervals=intervals, reference_only=reference, incomplete=incomplete,
+            source="Дані: Alerts Energy · alerts.energy"
+            if value.source_kind is PowerSourceKind.ALERTS_ENERGY_API else None,
+        )
+
+    async def schedule(
+        self, actor: int, selected: date, kind: ScheduleKind, page: int = 0, *,
+        card_enabled: bool = False,
+    ) -> View:
+        if type(page) is not int or not 0 <= page <= 10:
+            raise ValueError("invalid power schedule page")
+        now = aware(self.clock())
+        today = now.astimezone(KYIV).date()
+        value, status = await self._schedule_view(actor, selected, kind, now)
         day_label = (
             "сьогодні"
             if selected == today
@@ -495,14 +561,8 @@ class PowerUx:
             f"{selected:%d.%m.%Y} · група {value.group_id}\n{value.provider.label}",
         ]
         schedule = value.schedule
-        if schedule is not None and (
-            schedule.local_date != selected
-            or schedule.schedule_type is not kind
-            or schedule.provider is not value.provider
-            or schedule.group_id != value.group_id
-        ):
-            raise ValueError("power cache scope mismatch")
         display: tuple[PowerInterval, ...] = ()
+        card_ready = False
         reference_only = (schedule is not None
                           and schedule.publication_status is PowerPublicationStatus.REFERENCE_ONLY)
         if schedule is None and value.error_code == "MAP_GROUP_PENDING":
@@ -537,6 +597,7 @@ class PowerUx:
                 interval.state is PowerState.POWER_EXPECTED for interval in schedule.intervals
             )
             if display:
+                card_ready = True
                 if reference_only:
                     lines.append(
                         "⚠️ Через додаткові обмеження фактичний час може відрізнятися від графіка."
@@ -564,6 +625,7 @@ class PowerUx:
                         "Час може змінюватися. Графік не гарантує фактичної наявності світла."
                     )
             elif all_expected:
+                card_ready = True
                 label = (
                     "Сьогодні"
                     if selected == today
@@ -590,6 +652,9 @@ class PowerUx:
                 Button("📆 Завтра", f"pw:day:{today + timedelta(days=1)}:d:0"),
             ),
         ]
+        if card_enabled and card_ready and kind is ScheduleKind.CONFIRMED_DAY:
+            action = f"pw:card:{selected}:{value.provider.value}:{value.group_id}"
+            rows.insert(0, (Button("🖼 Картка графіка", action),))
         if len(display) > 20:
             navigation = []
             if page:

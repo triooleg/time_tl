@@ -6,6 +6,10 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post5 — 2026-11-26
+
+- Export the fresh daily outage schedule as a PNG in Telegram. The bot creates the image in memory from cached data and leaves the photo in the chat.
+
 ## 0.2.5.post4 — 2026-11-26
 
 - Keep freshly published outage hours visible in Telegram when the API also reports local restrictions. The card marks the published hours as a reference and the notification rules remain unchanged.

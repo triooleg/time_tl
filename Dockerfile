@@ -19,7 +19,9 @@ ENV PYTHONUNBUFFERED=1 \
     TIME_TL_DATA_DIR=/app/data \
     PATH="/opt/venv/bin:$PATH"
 
-RUN groupadd --system --gid 10001 time_tl \
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 time_tl \
     && useradd --system --uid 10001 --gid time_tl --home-dir /app --no-create-home time_tl
 
 COPY --from=builder /opt/venv /opt/venv
