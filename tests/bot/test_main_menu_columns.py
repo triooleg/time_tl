@@ -20,7 +20,8 @@ CALENDAR_LINE = "📅 Нагадування календаря — увімкн
 
 
 def notification_menu_app(
-    *, delivery_available=True, onboarding_complete=True, calendar_reminder_port=None
+    *, delivery_available=True, onboarding_complete=True, calendar_reminder_port=None,
+    provider=PowerProvider.CEK,
 ):
     account = UserAccount(
         7,
@@ -37,7 +38,7 @@ def notification_menu_app(
         subscription=AsyncMock(
             return_value=PowerSubscription(
                 "actor",
-                PowerProvider.DTEK,
+                provider,
                 "6.1",
                 enabled=True,
                 outage_notifications_enabled=False,
@@ -61,7 +62,7 @@ def notification_menu_app(
         calendar_reminder_port=calendar_reminder_port,
         power_outages_enabled=True,
         power_port=power,
-        power_supported_providers=(PowerProvider.DTEK,),
+        power_supported_providers=(provider,),
         power_notifications_available=delivery_available,
         weather_enabled=True,
         weather_port=weather,
@@ -126,6 +127,15 @@ async def test_start_and_home_show_current_electricity_and_weather_preferences()
 
 
 @pytest.mark.asyncio
+async def test_menu_does_not_claim_address_only_queue_notifications_are_active():
+    app, _, _, _ = notification_menu_app(provider=PowerProvider.DTEK)
+    app.power_ux.clock = lambda: datetime(2026, 12, 4, 12, tzinfo=UTC)
+    home = await app.menu(7)
+    assert POWER_LINE not in home.text
+    assert WEATHER_LINE in home.text
+
+
+@pytest.mark.asyncio
 async def test_menu_omits_unavailable_delivery_without_loading_preferences():
     app, _, power, weather = notification_menu_app(delivery_available=False)
     home = await app.menu(7)
@@ -151,7 +161,7 @@ async def test_menu_keeps_independent_weather_status_when_power_read_fails():
 async def test_correction_only_weather_and_unsupported_power_selection_are_omitted():
     app, _, power, weather = notification_menu_app()
     power.subscription.return_value = replace(
-        power.subscription.return_value, provider=PowerProvider.CEK
+        power.subscription.return_value, provider=PowerProvider.DTEK_KYIV
     )
     weather.preferences.return_value = WeatherUiPreferences(
         forecast_requested=True,

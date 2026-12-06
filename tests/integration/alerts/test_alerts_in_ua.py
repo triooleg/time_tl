@@ -878,6 +878,46 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("NOT_MODIFIED_304", unchanged.snapshot.kind.value)
         self.assertEqual(MARKER_1, unchanged.last_modified)
 
+    async def test_optional_threat_id_does_not_change_snapshot_content(self):
+        first = active(alert_level="yellow")
+        threat = {
+            "threat_type": "drones",
+            "level": "yellow",
+            "started_at": "2026-09-20T10:00:01Z",
+        }
+        first["alerts"][0]["threats"] = [threat]
+        second = active(alert_level="yellow")
+        second["alerts"][0]["threats"] = [{**threat, "id": 42}]
+        provider = adapter(
+            Transport(
+                response(200, first, **{"Last-Modified": MARKER_1}),
+                response(200, second, **{"Last-Modified": MARKER_1}),
+            )
+        )
+        baseline = await provider.fetch(fetch_revision=1, last_modified=None)
+        updated = await provider.fetch(fetch_revision=2, last_modified=MARKER_1)
+        assert baseline.snapshot is not None and updated.snapshot is not None
+        self.assertEqual(baseline.snapshot.active_episodes, updated.snapshot.active_episodes)
+        self.assertEqual("yellow", updated.snapshot.active_episodes[0].alert_level)
+
+    async def test_invalid_threat_id_still_rejects_snapshot(self):
+        for identifier in (False, None, "42", 0, -1, SIGNED_INT64_MAX + 1):
+            with self.subTest(identifier=identifier):
+                payload = active()
+                payload["alerts"][0]["threats"] = [
+                    {
+                        "id": identifier,
+                        "threat_type": "drones",
+                        "level": "yellow",
+                        "started_at": "2026-09-20T10:00:01Z",
+                    }
+                ]
+                result = await adapter(
+                    Transport(response(200, payload, **{"Last-Modified": MARKER_1}))
+                ).fetch(fetch_revision=1, last_modified=None)
+                self.assertIsNone(result.snapshot)
+                self.assertEqual("threat_id_invalid", result.diagnostic_code)
+
     async def test_diagnostic_taxonomy_identifies_rejected_predicate(self):
         missing = active()
         del missing["alerts"][0]["updated_at"]

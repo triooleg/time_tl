@@ -227,7 +227,7 @@ class AlertsInUaAdapter:
     )
     _CANONICAL_ALERT_FIELDS = _ALLOWED_ALERT_FIELDS - _PROVIDER_IDENTITY_FIELDS
     _REQUIRED_THREAT_FIELDS = frozenset({"threat_type", "level", "started_at"})
-    _ALLOWED_THREAT_FIELDS = _REQUIRED_THREAT_FIELDS | frozenset({"source_message"})
+    _ALLOWED_THREAT_FIELDS = _REQUIRED_THREAT_FIELDS | frozenset({"id", "source_message"})
 
     def __init__(
         self,
@@ -538,6 +538,11 @@ class AlertsInUaAdapter:
             canonical_alert = {
                 key: item[key] for key in self._CANONICAL_ALERT_FIELDS if key in item
             }
+            if "threats" in item:
+                canonical_alert["threats"] = [
+                    {key: value for key, value in threat.items() if key != "id"}
+                    for threat in item["threats"]
+                ]
             canonical_alert.update(
                 location_uid=location_uid,
                 location_title=official_name,
@@ -850,6 +855,10 @@ class AlertsInUaAdapter:
                     "threat_fields_unknown",
                     len(keys - self._ALLOWED_THREAT_FIELDS),
                 )
+            if "id" in threat and (
+                type(threat["id"]) is not int or not 1 <= threat["id"] <= self.MAX_ALERT_ID
+            ):
+                raise SnapshotValidationError("threat_id_invalid")
             threat_type = threat["threat_type"]
             if not isinstance(threat_type, str) or threat_type not in self._THREAT_TYPES:
                 raise SnapshotValidationError("threat_type_enum_invalid")

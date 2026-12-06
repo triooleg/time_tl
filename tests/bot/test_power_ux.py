@@ -156,6 +156,30 @@ async def test_group_waiting_for_cache_has_specific_message():
     assert "відключень немає" not in card.text
 
 
+async def test_address_only_operator_redirects_without_queue_or_png():
+    now = datetime(2026, 12, 4, 12, tzinfo=UTC)
+    port = FakePowerPort()
+    port.subscriptions[1] = PowerSubscription(
+        "1", PowerProvider.DTEK, "6.1", True, True, True, 10, 10, 1,
+    )
+    port.view = PowerScheduleView(
+        PowerProvider.DTEK, "6.1", SourceStatus.UNAVAILABLE, None, None, None,
+        error_code="MAP_ADDRESS_SCHEDULE_REQUIRED",
+    )
+    ux = PowerUx(port, clock=lambda: now)
+    views = (
+        await ux.home(1),
+        await ux.provider(1, PowerProvider.DTEK),
+        await ux.settings(1),
+        await ux.schedule(1, now.date(), ScheduleKind.CONFIRMED_DAY, card_enabled=True),
+    )
+    for view in views:
+        assert PowerProvider.DTEK.official_url in view.text
+        assert "6.1" not in view.text
+        assert all(not callback.startswith("pw:card:") for callback in callbacks(view))
+    assert await ux.card(1, now.date(), PowerProvider.DTEK, "6.1") is None
+
+
 @pytest.fixture
 def ux():
     return PowerUx(FakePowerPort(), clock=lambda: NOW)

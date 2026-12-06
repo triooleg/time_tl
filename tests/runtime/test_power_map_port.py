@@ -79,6 +79,20 @@ async def test_known_provider_projection_reads_one_region_and_preserves_provenan
     assert repository.calls == [(AREA.slug, NOW)]
 
 
+@pytest.mark.parametrize("display_only", [True, False])
+async def test_dnipro_dtek_queue_is_not_used_as_an_address_schedule(display_only):
+    repository = Repository()
+    value = await PowerMapScheduleReader(repository).read_schedule(
+        PowerProvider.DTEK, "6.1", date(2026, 12, 4),
+        schedule_type=ScheduleKind.CONFIRMED_DAY,
+        now=datetime(2026, 12, 4, 12, tzinfo=UTC), display_only=display_only,
+    )
+    assert value.source_status is SourceStatus.UNAVAILABLE
+    assert value.error_code == "MAP_ADDRESS_SCHEDULE_REQUIRED"
+    assert value.schedule is None
+    assert repository.calls == []
+
+
 async def test_other_operator_staleness_does_not_hide_selected_healthy_operator():
     other = rows(CEK)
     for row in other:

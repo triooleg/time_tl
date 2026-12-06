@@ -191,6 +191,17 @@ def bind_context(monkeypatch, value):
     monkeypatch.setattr(module, "_context", read)
 
 
+@pytest.mark.parametrize("lock", [True, False])
+async def test_address_only_operator_cannot_authorize_queue_notifications(monkeypatch, lock):
+    store = Store()
+    store.rows[(User, IDENTIFIER)] = User(id=IDENTIFIER, telegram_user_id=CHAT)
+    store.rows[(RuntimeSetting, preference_key(str(IDENTIFIER)))] = SimpleNamespace(value={})
+    monkeypatch.setattr(module, "decode", lambda *_: context().subscription)
+    now = datetime(2026, 11, 27, 22, 0, tzinfo=UTC)
+    assert await module._context(store(), IDENTIFIER, now, 1800, lock=lock) is None
+    assert store.statements == []
+
+
 async def test_final_policy_exact_identity_fence_and_claim_injected_chat(monkeypatch):
     bind_context(monkeypatch, context())
     fences = []

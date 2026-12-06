@@ -718,6 +718,7 @@ class AsyncTelegramApplication:
             subscription
             and subscription.enabled
             and subscription.provider in power.supported_providers
+            and not power.address_schedule_required(subscription.provider)
         )
 
     async def _weather_notifications_active(self, user_id: int) -> bool:

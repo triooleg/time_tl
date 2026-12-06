@@ -6,6 +6,14 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post7 — 2026-12-06
+
+- Accept the optional numeric threat identifier supplied by alerts.in.ua while
+  retaining validation of threat fields and snapshot freshness.
+- Direct DTEK Dnipro customers to the operator's address lookup. Pause queue-based
+  schedules, PNG cards and notifications for this operator while address-only
+  schedules are in effect.
+
 ## 0.2.5.post6 — 2026-11-26
 
 - Add PNG weather cards with four time periods and an hourly forecast using cached data.

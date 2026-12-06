@@ -44,6 +44,11 @@ class PowerProvider(StrEnum):
         }[self]
 
 
+def requires_address_schedule(provider: PowerProvider, day: date) -> bool:
+    """DTEK Dnipro replaced stable queue plans with individual house schedules."""
+    return provider is PowerProvider.DTEK and day >= date(2026, 11, 28)
+
+
 class PowerState(StrEnum):
     OUTAGE_CONFIRMED = "OUTAGE_CONFIRMED"
     POWER_EXPECTED = "POWER_EXPECTED"

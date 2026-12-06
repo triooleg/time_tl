@@ -24,6 +24,7 @@ from time_tl.domain.power_outages.models import (
     ScheduleKind,
     SourceStatus,
     aware,
+    requires_address_schedule,
     validate_group,
     validate_lead,
 )
@@ -220,8 +221,15 @@ class PowerUx:
                 if self.address_lookup_enabled
                 else manual
             )
-        today = aware(self.clock()).astimezone(KYIV).date().isoformat()
-        tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+        local_day = aware(self.clock()).astimezone(KYIV).date()
+        if requires_address_schedule(current.provider, local_day):
+            notice = self._address_schedule_notice(current.provider)
+            return replace(
+                notice,
+                rows=((Button("⚙️ Змінити оператора", "pw:setup"),),) + notice.rows,
+            )
+        today = local_day.isoformat()
+        tomorrow = (local_day + timedelta(days=1)).isoformat()
         return View(
             "⚡ Електроенергія\n\n"
             f"Оператор: {current.provider.label}\nГрупа: {current.group_id}\n"
@@ -294,6 +302,12 @@ class PowerUx:
     async def provider(self, actor: int, provider: PowerProvider) -> View:
         if not isinstance(provider, PowerProvider) or provider not in self.supported_providers:
             raise ValueError("power provider not available")
+        if self.address_schedule_required(provider):
+            notice = self._address_schedule_notice(provider)
+            return replace(
+                notice,
+                rows=((Button("⬅️ Обрати іншого оператора", "pw:setup"),),) + HOME,
+            )
         draft = await self._begin(actor, provider)
         return self.groups(actor, draft.handle)
 
@@ -391,6 +405,8 @@ class PowerUx:
 
     def review(self, actor: int, handle: str) -> View:
         value = self._draft(actor, handle)
+        if self.address_schedule_required(value.provider):
+            return self._address_schedule_notice(value.provider)
         if not self.notifications_available:
             return View(
                 "⚡ Підтвердіть налаштування графіка\n\n"
@@ -447,6 +463,8 @@ class PowerUx:
         if value.provider not in self.supported_providers:
             raise ValueError("power provider not available")
         self.abandon(actor)  # A failed/conflicting write never leaves a reusable confirmation.
+        if self.address_schedule_required(value.provider):
+            return self._address_schedule_notice(value.provider)
         await self.port.save(
             actor,
             value.provider,
@@ -507,7 +525,11 @@ class PowerUx:
             value, status = await self._schedule_view(
                 actor, selected, ScheduleKind.CONFIRMED_DAY, now,
             )
-            if value.provider is not provider or value.group_id != group:
+            if (
+                value.provider is not provider
+                or value.group_id != group
+                or value.error_code == "MAP_ADDRESS_SCHEDULE_REQUIRED"
+            ):
                 return None
             created = aware(self.clock())
             if status is SourceStatus.FRESH:
@@ -540,6 +562,8 @@ class PowerUx:
             if kind is ScheduleKind.FORECAST_WEEK
             else f"⚡ Графік на {day_label}"
         )
+        if value.error_code == "MAP_ADDRESS_SCHEDULE_REQUIRED":
+            return self._address_schedule_notice(value.provider)
         lines = [
             heading,
             f"{selected:%d.%m.%Y} · група {value.group_id}\n{value.provider.label}",
@@ -645,6 +669,19 @@ class PowerUx:
             if navigation:
                 rows.append(tuple(navigation))
         return View("\n\n".join(lines), tuple(rows) + BACK + HOME)
+
+    def address_schedule_required(self, provider: PowerProvider) -> bool:
+        return requires_address_schedule(provider, aware(self.clock()).astimezone(KYIV).date())
+
+    @staticmethod
+    def _address_schedule_notice(provider: PowerProvider) -> View:
+        return View(
+            f"⚡ {provider.label}\n\n"
+            "ДТЕК публікує графік окремо для кожного будинку. "
+            "Введіть вулицю та номер будинку на сайті оператора:\n"
+            f"{provider.official_url}",
+            HOME,
+        )
 
 
 def unavailable_view() -> View:

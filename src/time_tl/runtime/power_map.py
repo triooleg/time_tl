@@ -13,6 +13,7 @@ from time_tl.domain.power_outages.models import (
     ScheduleKind,
     SourceStatus,
     aware,
+    requires_address_schedule,
     validate_group,
 )
 from time_tl.infrastructure.db.power_map import PowerMapView
@@ -44,6 +45,12 @@ class PowerMapScheduleReader:
         if not isinstance(provider, PowerProvider) or type(day) is not date \
                 or not isinstance(schedule_type, ScheduleKind):
             raise ValueError("invalid_power_map_schedule_request")
+        if requires_address_schedule(provider, day):
+            return PowerScheduleView(
+                provider, group_id, SourceStatus.UNAVAILABLE, None, None, None,
+                error_code="MAP_ADDRESS_SCHEDULE_REQUIRED",
+                source_kind=PowerSourceKind.ALERTS_ENERGY_API,
+            )
         binding = KNOWN_BINDINGS.get(provider)
         if binding is None or schedule_type is not ScheduleKind.CONFIRMED_DAY:
             return PowerScheduleView(

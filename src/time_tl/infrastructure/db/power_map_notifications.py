@@ -45,6 +45,7 @@ from time_tl.domain.power_outages.models import (
     ScheduleKind,
     SourceStatus,
     aware,
+    requires_address_schedule,
     validate_group,
 )
 from time_tl.domain.power_outages.normalization import KYIV, day_bounds
@@ -290,7 +291,8 @@ async def _context(
     if pref is None:
         return None
     subscription = decode(pref.value, str(user_id))
-    if not subscription.enabled:
+    today = aware(now).astimezone(KYIV).date()
+    if not subscription.enabled or requires_address_schedule(subscription.provider, today):
         return None
     # Follow cache publisher order: credential before region. No encrypted value
     # is loaded or included in diagnostics/payloads.
@@ -314,7 +316,6 @@ async def _context(
     repository = PostgresPowerMapRepository(None, stale_after_seconds=ttl)  # type: ignore[arg-type]
     view = repository._view(slug, row, aware(now))
     reader = PowerMapScheduleReader(_LockedCache(view, ttl), stale_after_seconds=ttl)
-    today = aware(now).astimezone(KYIV).date()
     views = tuple(
         [
             await reader.read_schedule(
