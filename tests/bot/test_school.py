@@ -613,3 +613,37 @@ async def test_grade_details_only_for_new_matching_marks():
         assert requests == [LESSONS, LESSONS]
         changes = await collect_marks(client, {"initialized": True})
         assert "Тип оцінки: Диктант" in next(iter(changes.values()))
+
+
+async def test_private_my_day_checklist(store, monkeypatch):
+    from types import SimpleNamespace
+
+    from time_tl.bot.models import View
+    from time_tl.bot.my_day import SAFETY_NOTE
+    from time_tl.bot.school import with_school_preview
+
+    s, key = store
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: NOW.timestamp())
+    s.confirm(42, s.stage(s.issue(42), "test", "fixture", key))
+    claim = s.claim()
+    items = [dict(homework(row(i)), text=f"Вправа {i}") for i in range(1, 5)]
+    items[1]["submitted"] = True
+    items[3]["day"] = "2026-12-24"
+    data = {"items": items, "for": "2026-12-23"}
+    s.finish(claim, data, None)
+    s.read(42, "done:" + revision(items[2]), "2026-12-23")
+    chat = SimpleNamespace(id=42, type="private")
+    original = View("Розклад · уроки\n\n📝 Домашні завдання\n\n" + SAFETY_NOTE)
+    view = await with_school_preview(original, 42, chat, NOW)
+    assert "⬜ Математика — Вправа 1" in view.text and view.text.count("Вправа") == 1
+    assert view.text.index("Розклад") < view.text.index("Вправа") < view.text.index("📝")
+    assert view.text.endswith(SAFETY_NOTE)
+    assert await with_school_preview(original, 43, chat, NOW) == original
+    assert await with_school_preview(original, 42, SimpleNamespace(type="group"), NOW) == original
+    assert await with_school_preview(original, 42, chat, NOW.replace(hour=15)) == original
+    s.read(42, "done:" + revision(items[0]), "2026-12-23")
+    assert await with_school_preview(original, 42, chat, NOW) == original
+    items[0]["text"] = "📗" * 3000
+    s.finish(claim, data, None)
+    view = await with_school_preview(original, 42, chat, NOW)
+    assert len(view.text.encode("utf-16-le")) <= 8192 and "📗" in view.text

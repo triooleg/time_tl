@@ -187,6 +187,73 @@ def render(
     return View("\n".join(lines), tuple(rows + [BACK]))
 
 
+async def with_school_preview(view: View, uid: int, chat: Any, now: datetime) -> View:
+    """Add the student's checklist only in their own private chat."""
+    from .my_day import SAFETY_NOTE, _compact
+
+    if not enabled() or getattr(chat, "type", None) != "private" or chat.id != uid:
+        return view
+    if SAFETY_NOTE not in view.text:
+        return view
+
+    def read() -> dict[str, Any] | None:
+        return Store(os.environ["SCHOOL_DB"], secret("SCHOOL_CACHE_KEY")).read(uid)
+
+    tomorrow = now.astimezone(KYIV).date() + timedelta(days=1)
+    try:
+        data = await asyncio.wait_for(asyncio.to_thread(read), timeout=0.6)
+        if not data:
+            return view
+        if (
+            data.get("error")
+            or data.get("for") != tomorrow.isoformat()
+            or not 0 <= now.timestamp() - data["updated"] <= 2100
+        ):
+            return view
+        pending = [
+            item
+            for item in data["items"]
+            if item["day"] == tomorrow.isoformat()
+            and not item["submitted"]
+            and revision(item) not in data["done"]
+        ]
+        if not pending:
+            return view
+        lines = [f"📚 Невиконані на завтра · {tomorrow:%d.%m} ({len(pending)})"]
+        for task in pending:
+            subject = _compact(task["subject"], 80)
+            body = _compact(task["text"], 3000)
+            label = " (без строку)" if task["undated"] else ""
+            lines.append(f"⬜ {subject}{label} — {body}")
+    except Exception:
+        return view
+    # Keep the existing manual task summary and the safety note intact.
+    marker = "\n\n📝 Домашні завдання"
+    if marker not in view.text:
+        marker = "\n\n" + SAFETY_NOTE
+    head, sep, tail = view.text.rpartition(marker)
+    if not sep:
+        return view
+    if "📝" in sep:
+        sep = "\n\n📝 Додані вручну завдання"
+    text = view.text
+    for limit in (3000, 600, 240, 100, 48):
+        block = "\n".join([lines[0], *(_compact(line, limit) for line in lines[1:])])
+        candidate = head + "\n\n" + block + sep + tail
+        if len(candidate.encode("utf-16-le")) <= 8192:
+            text = candidate
+            break
+    else:
+        fixed = head + "\n\n" + lines[0] + sep + tail
+        budget = 4096 - len(fixed.encode("utf-16-le")) // 2
+        extra = _compact(" · ".join(lines[1:]), budget - 1) if budget > 10 else ""
+        candidate = head + "\n\n" + lines[0] + ("\n" + extra if extra else "") + sep + tail
+        if len(candidate.encode("utf-16-le")) <= 8192:
+            text = candidate
+    button = Button(f"📚 ДЗ на завтра · залишилося {len(pending)}", "school:view")
+    return View(text, ((button,), *view.rows), view.parse_mode)
+
+
 def build_school_router() -> Any:
     from aiogram import F, Router
     from aiogram.exceptions import TelegramBadRequest

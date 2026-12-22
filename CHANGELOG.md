@@ -11,6 +11,7 @@ deployments and their verification.
 - Fix homework delivery in the sender using the verified release flag and school configuration.
 - Send tomorrow’s checklist after class, then only changes. Remind about unfinished work at 18:00 Kyiv time or a user-selected time.
 - Add separate opt-in for new grades, absences and lesson feedback. Include the assessment type when verified and the lesson topic when available.
+- Show unfinished tasks for tomorrow directly below the schedule in the private My Day view.
 - Add Ukrainian school settings and a browser button for copying the one-time confirmation code.
 - Import dated lessons only without an active timetable. Preserve manual edits and pending reminders, and reject obsolete plans before they can reserve an event key.
 

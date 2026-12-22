@@ -1672,13 +1672,27 @@ def build_async_router(
     async def menu(message: Message) -> None:
         await _answer(message, await application.menu(_message_user_id(message)))
 
+    async def private_day(uid: int, message: Any, page: int | None = None) -> View:
+        view = (
+            await application.my_day_view(uid)
+            if page is None
+            else await application.my_day_view(uid, page=page)
+        )
+        if application.homework_enabled:
+            from .school import with_school_preview
+
+            return await with_school_preview(
+                view, uid, getattr(message, "chat", None), application._my_day_clock()
+            )
+        return view
+
     async def my_day_command(message: Message, state: FSMContext) -> None:
         await state.clear()
-        await _answer(message, await application.my_day_view(_message_user_id(message)))
+        await _answer(message, await private_day(_message_user_id(message), message))
 
     async def my_day(callback: CallbackQuery, state: FSMContext) -> None:
         await state.clear()
-        await _edit(callback, await application.my_day_view(_callback_user_id(callback)))
+        await _edit(callback, await private_day(_callback_user_id(callback), callback.message))
 
     async def my_day_page(callback: CallbackQuery, state: FSMContext) -> None:
         await state.clear()
@@ -1689,7 +1703,7 @@ def build_async_router(
                 ((Button("🔄 Оновити", "menu:myday"),),),
             )
         else:
-            view = await application.my_day_view(_callback_user_id(callback), page=int(raw))
+            view = await private_day(_callback_user_id(callback), callback.message, page=int(raw))
         await _edit(callback, view)
 
     if application.my_day_enabled:
