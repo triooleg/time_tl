@@ -276,6 +276,8 @@ class Store:
 
             updates = result.get("school_updates", {})
             result = {k: v for k, v in result.items() if k != "school_updates"}
+            if old.get("pupil") and "holiday_ranges" in old:
+                result.setdefault("holiday_ranges", old["holiday_ranges"])
             if old.get("journal_enabled"):
                 result["summary"] = updates.get("summary", {})
                 result["journal"] = advance(old.get("journal", {}), updates, int(time.time()))

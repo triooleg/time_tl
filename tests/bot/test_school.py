@@ -64,6 +64,8 @@ async def test_grid(broken):
             if not skip:
                 data[0]["AtliktiIki"] = "2026-11-01T00:00:00+02:00"
             return httpx.Response(200, json={"@odata.count": 31, "value": data})
+        if req.url.path == "/AtostoguDatos":
+            return httpx.Response(200, text=HOLIDAYS)
         assert req.url.path == WEEK
         if req.url.params["data"] == "22.12.2026":
             return httpx.Response(200, text=TABLE.replace("23.12.", "22.12."))
@@ -76,6 +78,7 @@ async def test_grid(broken):
             await result
     else:
         snapshot = await result
+        assert snapshot["holiday_ranges"] == [["2026-12-26", "2027-01-10"]]
         assert len(snapshot["items"]) == 31
         assert snapshot["history"] and snapshot["items"][0]["day"] == "2026-11-01"
 
@@ -863,3 +866,143 @@ def test_feedback_restart_and_enable_respect_opt_in_and_cooldown(store, monkeypa
     s.resume_journals()
     assert s.claim()["uid"] == 42
     assert s.claim() is None
+
+
+@pytest.mark.parametrize("label", ["Канікули", "Зимові канікули.", "Немає уроків."])
+def test_school_break_is_date_specific(label):
+    day = date(2026, 12, 23)
+    html = TABLE.split("<tr><td></td>")[0] + f"<tr><td>{label}</td></tr></table>"
+    breaks = set()
+    assert schedule(html, day, breaks=breaks) == []
+    assert (day.isoformat() in breaks) == ("канікули" in label.casefold())
+    with pytest.raises(ValueError):
+        schedule(html, DAY)
+    with pytest.raises(ValueError):
+        schedule(html.replace(label, "Помилка завантаження"), day)
+
+
+async def test_school_break_suppresses_homework_and_queued_lesson_only(store, monkeypatch):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from time_tl.infrastructure.db.workers import PostgresSenderRepository
+    from time_tl.school import notices
+
+    s, key = store
+    now = NOW.replace(hour=18)
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: now.timestamp())
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    data = dict(
+        items=[homework(row())],
+        today_lessons=[["8:00-8:40", "Math"]],
+        done=[],
+        holiday_ranges=[[DAY.isoformat(), DAY.isoformat()]],
+        timetable={DAY.isoformat(): []},
+        updated=now.timestamp(),
+        notify=True,
+        journal_enabled=True,
+        **{"for": "2026-12-23"},
+    )
+    s.finish(s.claim(), data, None)
+    assert await notices.lesson_paused(42, now)
+    assert not await notices.lesson_paused(43, now)
+    s.notifications(42, True)
+    reason = []
+    payload = dict(notices.reminder(dict(data, holiday_ranges=[]), now, None)[0], after="")
+    assert await notices.current(42, dict(payload, keys=[]), now, holiday_skip=reason) is None
+    assert not reason
+    assert await notices.current(42, payload, now, holiday_skip=reason) is None
+    assert reason == ["school_holiday"]
+
+    from time_tl.application.sender_worker import SenderWorker
+
+    monkeypatch.setenv("SCHOOL_NOTICES", "1")
+    record = SimpleNamespace(
+        message_id="claimed",
+        event_type=notices.KIND,
+        payload=dict(payload, telegram_chat_id=42),
+        attempts=0,
+    )
+    repo = SimpleNamespace(
+        claim_batch_skip_locked=AsyncMock(return_value=[record]),
+        mark_dead=AsyncMock(),
+        deliver_if_authorized=AsyncMock(),
+    )
+    worker = SenderWorker(repository=repo, transport=AsyncMock(), clock=lambda: now)
+    assert await worker.run_once(now, sleep=AsyncMock()) == 0
+    repo.mark_dead.assert_awaited_once_with("claimed", error_code="school_holiday")
+    repo.deliver_if_authorized.assert_not_awaited()
+    assert not await notices.lesson_paused(42, now + timedelta(days=1))
+    assert notices.notice(data, now, None) is None
+    assert notices.notice(data, now, []) is None
+    assert notices.reminder(data, now, None) is None
+    assert notices.reminder(dict(data, holiday_ranges=[]), now, None)
+    assert (
+        notices.reminder(dict(data, holiday_ranges=[["2026-12-23", "2026-12-27"]]), now, None)
+        is None
+    )
+    data["journal"] = {
+        "notes": {
+            "ready": True,
+            "pending": {"note": {"until": now.timestamp() + 600, "body": "Похвала"}},
+        }
+    }
+    assert notices.render_slot(data, now, "notes:note", None)[1] == "Похвала"
+    session = SimpleNamespace(
+        get=AsyncMock(
+            return_value=SimpleNamespace(id=uuid4(), telegram_user_id=42, mode="LESSONS_ONLY")
+        ),
+        execute=AsyncMock(
+            return_value=SimpleNamespace(scalar_one_or_none=lambda: SimpleNamespace(version=1))
+        ),
+    )
+    event = SimpleNamespace(
+        aggregate_type="schedule",
+        aggregate_id=str(uuid4()),
+        event_type="LESSON_REMINDER",
+        payload={"profile_revision": 1, "starts_at": (now + timedelta(minutes=5)).isoformat()},
+    )
+    skipped = []
+    assert not await PostgresSenderRepository._is_currently_deliverable(
+        session, event, authorization_at=now, stale_after=timedelta(minutes=1), holiday_skip=skipped
+    )
+    assert skipped == ["school_holiday"]
+
+
+HOLIDAYS = """<h3>Дати канікул</h3><div><h5>ЗИМОВІ КАНІКУЛИ</h5>
+<b>З</b> 26.12.2026 До <span>10.01.2027</span></div>"""
+
+
+def test_calendar_boundaries_and_partial_response():
+    from time_tl.school.notices import day_off
+    from time_tl.school.provider import holiday_ranges
+
+    calendar = {"holiday_ranges": holiday_ranges(HOLIDAYS)}
+    assert not day_off(calendar, date(2026, 12, 25))
+    assert day_off(calendar, date(2026, 12, 26))
+    assert day_off(calendar, date(2027, 1, 10))
+    assert not day_off(calendar, date(2027, 1, 11))
+    assert not day_off({"timetable": {"2026-12-27": []}}, date(2026, 12, 27))
+    for bad in ("", HOLIDAYS + "<h5>Літні канікули</h5>", HOLIDAYS.replace("2027", "2025")):
+        with pytest.raises(ValueError):
+            holiday_ranges(bad)
+
+
+async def test_holiday_cache_survives_partial_sync_then_refreshes(store, monkeypatch):
+    from time_tl.school.notices import lesson_paused
+
+    s, key = store
+    clock = NOW.timestamp()
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: clock)
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    first = {"items": [], "pupil": 1, "holiday_ranges": [["2026-12-22", "2026-12-31"]]}
+    for result, paused in [
+        (first, True),
+        ({"items": [], "pupil": 1}, True),
+        (None, True),
+        ({"items": [], "pupil": 1, "holiday_ranges": []}, False),
+    ]:
+        s.finish(s.claim(), result, None if result else "unavailable")
+        assert await lesson_paused(42, NOW) is paused
+        clock += 1800

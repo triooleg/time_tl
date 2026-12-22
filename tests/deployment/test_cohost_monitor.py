@@ -454,3 +454,35 @@ def test_collector_local_tls_preserves_hostname_validation(config, monkeypatch):
         socket_object, server_hostname=config["tls_hostname"]
     )
     assert sample["tls_remaining_days"] > 0
+
+
+def test_only_unattempted_school_holiday_skips_are_exempt():
+    import sqlite3
+    from contextlib import closing
+
+    from scripts.deployment.offhost_monitor import AGGREGATE_SQL
+
+    for sql in (monitor.SQL, AGGREGATE_SQL):
+        predicate = sql.split("'outbox_dead_total',")[1].split(",\n 'outbox_retry_total'")[0]
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(
+                "CREATE TABLE events AS SELECT 1 dead_at, NULL dispatch_started_at,"
+                " NULL delivered_at, NULL indeterminate_at, 0 attempts,"
+                " 'school_holiday' last_error_code,"
+                " 'schedule' aggregate_type, 'LESSON_REMINDER' event_type, '{}' payload"
+            )
+
+            def count(predicate=predicate):
+                return db.execute("SELECT " + predicate + " FROM events").fetchone()[0]
+
+            assert count() == 0
+            db.execute("UPDATE events SET attempts=1")
+            assert count() == 1
+            db.execute("UPDATE events SET attempts=0,event_type='ALL_CLEAR_CONFIRMED'")
+            assert count() == 1
+            db.execute("UPDATE events SET aggregate_type='school',event_type='SCHOOL_HOMEWORK'")
+            assert count() == 0
+            db.execute("UPDATE events SET payload=?", (json.dumps({"slot": "notes:1"}),))
+            assert count() == 1
+            db.execute("UPDATE events SET payload='{}',last_error_code=NULL")
+            assert count() == 1

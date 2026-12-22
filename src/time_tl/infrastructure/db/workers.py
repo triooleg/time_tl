@@ -777,6 +777,7 @@ class PostgresSenderRepository:
                         # idempotency key, so retrying could duplicate a message.
                         self._mark_indeterminate(row, now)
                         continue
+                    holiday_skip: list[str] = []
                     if await self._is_currently_deliverable(
                         session,
                         row,
@@ -789,6 +790,7 @@ class PostgresSenderRepository:
                         weather_notifications_enabled=self._weather_notifications_enabled,
                         weather_authority_guard=self._weather_authority_guard,
                         school_notices_enabled=self._school_notices_enabled,
+                        holiday_skip=holiday_skip,
                         calendar_reminders_enabled=self._calendar_reminders_enabled,
                         alert_reports_enabled=self._alert_reports_enabled,
                     ):
@@ -858,7 +860,9 @@ class PostgresSenderRepository:
                         else:
                             row.dead_at = now
                             row.claimed_at = None
-                            row.last_error_code = "delivery_policy_changed"
+                            row.last_error_code = (
+                                holiday_skip[0] if holiday_skip else "delivery_policy_changed"
+                            )
                 return tuple(deliverable)
 
     @classmethod
@@ -1091,6 +1095,7 @@ class PostgresSenderRepository:
         weather_notifications_enabled: bool = False,
         weather_authority_guard: MapAuthorityGuard | None = None,
         weather_fences: list[WeatherDeliveryFence] | None = None,
+        holiday_skip: list[str] | None = None,
         school_notices_enabled: bool = False,
         calendar_reminders_enabled: bool = False,
         alert_reports_enabled: bool = False,
@@ -1117,7 +1122,9 @@ class PostgresSenderRepository:
             ):
                 return False
             return bool(
-                await notices.current(owner.telegram_user_id, row.payload, authorization_at)
+                await notices.current(
+                    owner.telegram_user_id, row.payload, authorization_at, holiday_skip=holiday_skip
+                )
             )
         if row.event_type == "ALERT_DAILY_SUMMARY":
             from .alert_history import daily_report_deliverable
@@ -1346,6 +1353,12 @@ class PostgresSenderRepository:
             deadline = _delivery_deadline(row)
             if deadline is None or authorization_at >= deadline:
                 return False
+            from time_tl.school.notices import lesson_paused
+
+            if await lesson_paused(user.telegram_user_id, authorization_at):
+                if holiday_skip is not None:
+                    holiday_skip.append("school_holiday")
+                return False
             return True
         return True
 
@@ -1390,6 +1403,7 @@ class PostgresSenderRepository:
                     row.dispatch_started_at = None
                     self._defer_transient(row, authorization_at)
                     return False
+                holiday_skip: list[str] = []
                 if not await self._is_currently_deliverable(
                     session,
                     row,
@@ -1407,6 +1421,7 @@ class PostgresSenderRepository:
                     weather_authority_guard=self._weather_authority_guard,
                     weather_fences=weather_fences,
                     school_notices_enabled=self._school_notices_enabled,
+                    holiday_skip=holiday_skip,
                     calendar_reminders_enabled=self._calendar_reminders_enabled,
                     alert_reports_enabled=self._alert_reports_enabled,
                 ):
@@ -1426,7 +1441,9 @@ class PostgresSenderRepository:
                         row.dispatch_started_at = None
                         row.dead_at = authorization_at
                         row.claimed_at = None
-                        row.last_error_code = "final_delivery_policy_changed"
+                        row.last_error_code = (
+                            holiday_skip[0] if holiday_skip else "final_delivery_policy_changed"
+                        )
                     return False
                 valid_until = _delivery_deadline(row)
                 requires_fresh_provider = row.event_type in {
@@ -1628,7 +1645,7 @@ class PostgresSenderRepository:
                     return
                 if not (
                     row.event_type == "SCHOOL_HOMEWORK" and row.aggregate_type == "school"
-                    and error_code == "invalid_school_payload"
+                    and error_code in {"invalid_school_payload", "school_holiday"}
                 ):
                     row.attempts += 1
                 row.dead_at = datetime.now(UTC)

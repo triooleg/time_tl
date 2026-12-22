@@ -96,13 +96,25 @@ class ScheduleWorker:
             raise ValueError("worker clock must be timezone-aware")
         inserted = 0
 
+        async def enqueue_school(messages: tuple[PlannedOutboxMessage, ...]) -> int:
+            if not messages:
+                return 0
+            from time_tl.school.notices import lesson_paused
+
+            allowed = []
+            for message in messages:
+                chat = message.payload["telegram_chat_id"]
+                if type(chat) is int and not await lesson_paused(chat, now):
+                    allowed.append(message)
+            if not allowed:
+                return 0
+            return await self._repository.enqueue_deduplicated(tuple(allowed))
+
         async def enqueue_page(page: tuple[ScheduleTarget, ...]) -> int:
             messages = tuple(
                 message for target in page for message in self._due_reminders(target, now)
             )
-            if not messages:
-                return 0
-            return await self._repository.enqueue_deduplicated(messages)
+            return await enqueue_school(messages)
 
         page_loader = getattr(self._repository, "list_schedule_targets_page", None)
         if page_loader is None:
@@ -129,9 +141,7 @@ class ScheduleWorker:
                 for clear in clears
                 if (message := self._return_to_lesson(clear, now)) is not None
             )
-            if not messages:
-                return 0
-            return await self._repository.enqueue_deduplicated(messages)
+            return await enqueue_school(messages)
 
         clear_page_loader = getattr(self._repository, "list_confirmed_clears_page", None)
         if clear_page_loader is None:

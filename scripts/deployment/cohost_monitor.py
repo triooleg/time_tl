@@ -46,7 +46,12 @@ SQL = """SELECT json_build_object(
  'outbox_open_count',count(*) FILTER(WHERE delivered_at IS NULL AND dead_at IS NULL),
  'outbox_oldest_open_age_seconds',COALESCE(max(EXTRACT(EPOCH FROM now()-created_at))
  FILTER(WHERE delivered_at IS NULL AND dead_at IS NULL),0),
- 'outbox_dead_total',count(*) FILTER(WHERE dead_at IS NOT NULL),
+ 'outbox_dead_total',count(*) FILTER(WHERE dead_at IS NOT NULL AND NOT (
+   COALESCE(last_error_code,'')='school_holiday' AND attempts=0
+   AND dispatch_started_at IS NULL AND indeterminate_at IS NULL AND delivered_at IS NULL
+   AND ((aggregate_type='schedule' AND event_type IN ('LESSON_REMINDER','RETURN_TO_ACTIVE_LESSON'))
+     OR (aggregate_type='school' AND event_type='SCHOOL_HOMEWORK'
+         AND COALESCE(payload->>'slot','') IN ('','reminder'))))),
  'outbox_retry_total',COALESCE(sum(attempts),0),'database_healthy',true
  ) FROM outbox_messages"""
 

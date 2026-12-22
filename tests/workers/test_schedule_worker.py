@@ -206,3 +206,22 @@ class ScheduleWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+async def test_calendar_break_pauses_both_types_and_resumes(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from time_tl.school import notices
+
+    now = ScheduleWorkerTests.NOW
+    clear_at = now.replace(hour=6, minute=15)
+    repo = MemoryRepo((target(),), (ConfirmedClear("clear", clear_at, target()),))
+    pause = AsyncMock(return_value=True)
+    monkeypatch.setattr(notices, "lesson_paused", pause)
+    worker = ScheduleWorker(repo)
+    assert await worker.run_once(now) == 0
+    assert await worker.run_once(clear_at) == 0
+    assert pause.await_count == 2
+    pause.return_value = False
+    assert await worker.run_once(now) == 1
+    assert await worker.run_once(clear_at) == 1

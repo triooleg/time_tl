@@ -8,6 +8,8 @@ deployments and their verification.
 
 ## 0.2.5.post13 — candidate
 
+- Pause lesson, return-to-lesson and homework notifications during confirmed school holidays.
+
 - Collect all Alerts Energy region pages under the shared request budget.
 - Confirm DTEK lines by settlement, street and house. Keep only the confirmed queue and revision in the subscription.
 - Support DTEK queues 1.1 through 18.1 for local schedules and reminders. Require a new address confirmation for legacy subscriptions.

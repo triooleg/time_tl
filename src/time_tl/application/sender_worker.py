@@ -205,12 +205,16 @@ class SenderWorker:
         elif record.event_type == "SCHOOL_HOMEWORK":
             from time_tl.school import notices
 
+            holiday_skip: list[str] = []
             body_text = (
-                await notices.current(chat_id, payload, max(now, self._clock()))
+                await notices.current(
+                    chat_id, payload, max(now, self._clock()), holiday_skip=holiday_skip
+                )
                 if notices.active() else None
             )
             if not body_text:
-                raise DeliveryFailure("invalid_school_payload", retryable=False)
+                reason = holiday_skip[0] if holiday_skip else "invalid_school_payload"
+                raise DeliveryFailure(reason, retryable=False)
             text = body_text
         elif record.event_type == "CALENDAR_REMINDER":
             name = _display_text(payload.get("calendar_name"), fallback="Особистий календар")

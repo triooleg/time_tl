@@ -5,7 +5,7 @@ import logging
 import os
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,7 @@ def active() -> bool:
     return os.getenv("SCHOOL_NOTICES") == "1" and bool(os.getenv("SCHOOL_DB"))
 
 
-def read(uid: int | None = None) -> Any:
+def read(uid: int | None = None, *, calendar_only: bool = False) -> Any:
     path = os.environ["SCHOOL_DB"]
     with closing(
         sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
@@ -38,12 +38,17 @@ def read(uid: int | None = None) -> Any:
             ]
         row = db.execute(
             "SELECT snapshot,updated FROM account WHERE uid=? "
-            "AND error IS NULL AND candidate IS NULL",
-            (uid,),
+            "AND (error IS NULL OR (? AND error='unavailable')) AND candidate IS NULL",
+            (uid, calendar_only),
         ).fetchone()
         if not row or not row[0]:
             return None
         data = Store(path, secret("SCHOOL_CACHE_KEY")).decode(uid, row[0])
+        if calendar_only:
+            return {
+                "holiday_ranges": data.get("holiday_ranges", []),
+                "breaks": data.get("breaks", []),
+            }
         return (
             dict(data, updated=row[1])
             if data.get("notify") is True or data.get("journal_enabled") is True
@@ -51,11 +56,33 @@ def read(uid: int | None = None) -> Any:
         )
 
 
+def day_off(data: Any, day: date) -> bool:
+    if not isinstance(data, dict):
+        return False
+    stamp = day.isoformat()
+    if stamp in data.get("breaks", []):
+        return True
+    return any(start <= stamp <= end for start, end in data.get("holiday_ranges", []))
+
+
+async def lesson_paused(uid: int, now: datetime) -> bool:
+    if not os.getenv("SCHOOL_DB"):
+        return False
+    try:
+        calendar = await asyncio.to_thread(read, uid, calendar_only=True)
+        return day_off(calendar, now.astimezone(KYIV).date())
+    except Exception:
+        logging.getLogger(__name__).warning("School calendar unavailable")
+        return False
+
+
 def notice(
     data: Any, now: datetime, previous: list[str] | None
 ) -> tuple[dict[str, Any], str] | None:
     today = now.astimezone(KYIV).date()
     tomorrow = today + timedelta(days=1)
+    if day_off(data, today) or day_off(data, tomorrow):
+        return None
     if not data or data.get("for") != tomorrow.isoformat() or not data.get("today_lessons"):
         return None
     if not 0 <= now.timestamp() - data["updated"] <= 2100:
@@ -120,6 +147,8 @@ def reminder(
         return None
     today = now.astimezone(KYIV).date()
     tomorrow = today + timedelta(days=1)
+    if day_off(data, today) or day_off(data, tomorrow):
+        return None
     clock = data.get("reminder_time", DEFAULT_REMINDER)
     start = datetime.combine(today, time.fromisoformat(clock), KYIV)
     until = min(start + timedelta(minutes=30), datetime.combine(tomorrow, time.min, KYIV))
@@ -264,14 +293,26 @@ async def _plan_slot(factory: Any, uid: int, now: datetime, data: Any, slot: str
             )
 
 
-async def current(uid: int, payload: dict[str, Any], now: datetime) -> str | None:
+async def current(
+    uid: int, payload: dict[str, Any], now: datetime, *, holiday_skip: list[str] | None = None
+) -> str | None:
     try:
-        result = render_slot(
-            await asyncio.to_thread(read, uid), now, payload.get("slot"), payload["previous"]
+        data = await asyncio.to_thread(read, uid)
+        today = now.astimezone(KYIV).date()
+        paused = payload.get("slot") in (None, "reminder") and (
+            day_off(data, today) or day_off(data, today + timedelta(days=1))
         )
+        if paused:
+            # Validate the original event before classifying an intentional skip.
+            data = dict(data, breaks=[], holiday_ranges=[])
+        result = render_slot(data, now, payload.get("slot"), payload["previous"])
         if result and dict(result[0], after=payload["after"]) == {
             k: v for k, v in payload.items() if k != "telegram_chat_id"
         }:
+            if paused:
+                if holiday_skip is not None:
+                    holiday_skip.append("school_holiday")
+                return None
             return result[1]
     except Exception:
         logging.getLogger(__name__).warning("School snapshot unavailable")

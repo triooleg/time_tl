@@ -57,7 +57,31 @@ def homework(row: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def schedule(html: str, day: date) -> list[list[str]]:
+def holiday_ranges(html: str) -> list[list[str]]:
+    page = BeautifulSoup(html, "html.parser")
+    root = page.select_one("#mainDiv") or page
+    if not any(h.get_text(strip=True).casefold() == "дати канікул" for h in root.select("h3")):
+        raise ValueError("missing calendar")
+    text = " ".join(root.stripped_strings)
+    headings = [h for h in root.select("h5") if "канікул" in h.get_text().casefold()]
+    if not headings and re.search(r"(?i)немає даних|дані відсутні", text):
+        return []
+    pairs = re.findall(
+        r"(?i)канікули\s+З\s+(\d{2}\.\d{2}\.\d{4})\s+До\s+(\d{2}\.\d{2}\.\d{4})\b",
+        text,
+    )
+    if not pairs or len(pairs) != len(headings):
+        raise ValueError("incomplete calendar")
+    ranges = set()
+    for left, right in pairs:
+        start, end = (datetime.strptime(d, "%d.%m.%Y").date() for d in (left, right))
+        if not 0 <= (end - start).days <= 120:
+            raise ValueError("invalid calendar range")
+        ranges.add((start.isoformat(), end.isoformat()))
+    return [list(pair) for pair in sorted(ranges)]
+
+
+def schedule(html: str, day: date, *, breaks: set[str] | None = None) -> list[list[str]]:
     page = BeautifulSoup(html, "html.parser")
     for table in page.select("table.border"):
         rows = table.select("tr")
@@ -66,7 +90,18 @@ def schedule(html: str, day: date) -> list[list[str]]:
         result = []
         for row in rows[1:]:
             cells = [x.get_text(" ", strip=True) for x in row.select("td")]
-            if len(cells) == 1 and cells[0].rstrip(".") == "Немає уроків" and len(rows) == 2:
+            if (
+                len(cells) == 1
+                and len(rows) == 2
+                and re.fullmatch(
+                    r"(?:Немає уроків|Уроків немає|"
+                    r"(?:Зимові |Весняні |Літні |Осінні )?Канікули)\.?",
+                    " ".join(cells[0].split()),
+                    flags=re.IGNORECASE,
+                )
+            ):
+                if breaks is not None and "канікули" in cells[0].casefold():
+                    breaks.add(day.isoformat())
                 return []
             if (
                 len(cells) < 5
@@ -150,15 +185,16 @@ async def fetch(
         tomorrow = today + timedelta(days=1)
         week = await client.get(WEEK, params={"data": tomorrow.strftime("%d.%m.%Y")})
         week.raise_for_status()
-        lessons = schedule(week.text, tomorrow)
+        breaks: set[str] = set()
+        lessons = schedule(week.text, tomorrow, breaks=breaks)
         pages = [week.text]
         try:
-            current = schedule(week.text, today)
+            current = schedule(week.text, today, breaks=breaks)
         except ValueError:
             # A week boundary may put the two days on separate timetable pages.
             page = await client.get(WEEK, params={"data": today.strftime("%d.%m.%Y")})
             page.raise_for_status()
-            current = schedule(page.text, today)
+            current = schedule(page.text, today, breaks=breaks)
             pages.append(page.text)
         timetable = {today.isoformat(): current, tomorrow.isoformat(): lessons}
         for html in pages:
@@ -166,11 +202,20 @@ async def fetch(
                 target = today + timedelta(days=n)
                 if target.isoformat() not in timetable and target.strftime("%d.%m.%Y") in html:
                     try:
-                        timetable[target.isoformat()] = schedule(html, target)
+                        timetable[target.isoformat()] = schedule(html, target, breaks=breaks)
                     except ValueError:
                         # An incomplete optional day is not a confirmed day off.
                         continue
         from .journal import collect
+
+        calendar = {}
+        try:
+            holidays = await client.get("/AtostoguDatos", timeout=5)
+            holidays.raise_for_status()
+            calendar["holiday_ranges"] = holiday_ranges(holidays.text)
+        except (httpx.HTTPError, ValueError):
+            # Keep the previous validated calendar for this pupil on partial sync.
+            pass
 
         return {
             "school_updates": await collect(client, journal_state)
@@ -184,4 +229,6 @@ async def fetch(
             "assigned": assigned,
             "today_lessons": current,
             "timetable": timetable,
+            "breaks": sorted(breaks),
+            **calendar,
         }
