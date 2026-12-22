@@ -9,8 +9,8 @@ deployments and their verification.
 ## 0.2.5.post16
 
 - Add Ukrainian step-by-step help cards with examples and shortcuts for enabled services.
-- Show the teacher and subject in school feedback and history. Match the lesson date and
-  full teacher name against the pupil's timetable without replaying older notes.
+- Show the teacher and subject in school feedback and history. Read the subject below the name
+  in the diary, falling back to a unique timetable match without replaying older notes.
 
 ## 0.2.5.post15
 

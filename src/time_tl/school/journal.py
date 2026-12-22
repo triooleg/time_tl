@@ -177,7 +177,8 @@ def notes(
     result = {}
     dates: dict[str, datetime] = {}
     for row in rows(html, ["Дата запису", "Працівник", "Дата уроку", "Тип", "Текст"]):
-        cells = [clean(c) for c in row.find_all("td", recursive=False)]
+        columns = row.find_all("td", recursive=False)
+        cells = [clean(c) for c in columns]
         if len(cells) < 5:
             raise ValueError("partial note")
         posted, author, date, kind, body = cells[:5]
@@ -193,8 +194,17 @@ def notes(
             repr((posted, author, date if lesson else "", kind, body))
         )
         dates[key] = recorded
+        # The pupil page puts the subject below the full name in the same cell.
+        # Keep the original flattened cell above for compatibility with existing keys.
+        parts = [
+            " ".join(line.split())
+            for line in columns[1].get_text("\n").splitlines()
+            if line.strip()
+        ]
         subject = ""
-        if lesson and subjects and len(_name(author)) >= 2:
+        if len(parts) == 2 and len(_name(parts[0])) >= 2 and parts[1] not in ("-", "—"):
+            author, subject = parts
+        if not subject and lesson and subjects and len(_name(author)) >= 2:
             if missing is not None and date not in subjects.days:
                 missing[date] = None
             subject = subjects.subject(date, author)

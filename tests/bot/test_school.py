@@ -1017,6 +1017,14 @@ async def test_note_subject_history_and_minute_poll_without_replay():
     <th>Дата уроку</th><th>Тип</th><th>Текст</th></tr>
     <tr><td>24.12.2026 17:05</td><td>Олена Коваль</td><td>23.12.2026</td>
     <td>Похвала</td><td>Чудово!</td></tr></table>"""
+    combined = html.replace("Олена Коваль", "Олена Коваль\r\n      Історія України")
+    original = notes(combined.replace("\r\n      ", " "))
+    direct = notes(combined, NoteSubjects())
+    assert direct.keys() == original.keys()
+    card = next(iter(direct.values()))
+    assert "👤 Від кого · Олена Коваль\n" in card
+    assert "📚 Предмет · Історія України\n" in card
+    assert notes(combined.replace("\r\n", "<br>")) == direct
     week = TABLE.replace("teacher", "Коваль Олена")
     calls = []
 
