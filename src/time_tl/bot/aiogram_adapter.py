@@ -118,6 +118,7 @@ def build_router(application: TelegramApplication) -> Any:
 # callback contracts remain unchanged. Already-formatted cards pass through.
 _CARD_TITLES = (
     "🏠 Головне меню",
+    "💬 Повідомлення вчителів",
     "🕐 Мій день",
     "🏫 ",
     "📊 Мій середній бал",

@@ -769,6 +769,8 @@ async def test_minute_poll_pauses_on_opt_out(store, monkeypatch):
 
     def respond(request):
         calls.append(request.url.path)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("private request")
         return httpx.Response(
             200,
             text="""<table><tr><th>Дата запису</th><th>Працівник</th>
@@ -779,14 +781,14 @@ async def test_minute_poll_pauses_on_opt_out(store, monkeypatch):
 
     async def tick(seconds):
         assert seconds == 60
-        if len(calls) == 2:
+        if len(calls) == 3:
             assert len(s.read(42)["journal"]["notes"]["pending"]) == 1
             s.journal_notifications(42, False)
 
     monkeypatch.setattr(service.asyncio, "sleep", tick)
     client = httpx.AsyncClient(base_url=ORIGIN, transport=httpx.MockTransport(respond))
     await service.watch_notes(s, 42, claim["generation"], client)
-    assert calls == [NOTES, NOTES] and client.is_closed
+    assert calls == [NOTES, NOTES, NOTES] and client.is_closed
     assert "journal" not in s.read(42)
 
 
@@ -804,3 +806,23 @@ def test_premium_card_escapes_and_preserves_actions():
     assert _card(card) == card
     assert _markup(card).inline_keyboard[0][0].callback_data == "school:view"
     assert _card(View("Довільний <текст>")).parse_mode is None
+
+
+def test_teacher_history_is_private_and_does_not_replay_baseline():
+    from time_tl.bot.school import teacher_view
+    from time_tl.school.journal import advance, notes
+
+    html = """<table><tr><th>Дата запису</th><th>Працівник</th>
+    <th>Дата уроку</th><th>Тип</th><th>Текст</th></tr>
+    <tr><td>01.11.2026 08:05</td><td>А</td><td></td><td>Похвала</td><td>Старий</td></tr>
+    <tr><td>02.12.2026 09:00</td><td>Б</td><td>02.12.2026</td><td>Зауваження</td><td>Новий</td></tr>
+    </table>"""
+    stamp = int(NOW.timestamp())
+    entries = notes(html)
+    state = advance({}, {"notes": entries}, stamp)
+    data = dict(journal=state, journal_enabled=True)
+    assert "Новий" in teacher_view(data, 0, NOW).text
+    assert "Старий" in teacher_view(data, 1, NOW).text
+    assert "Старий" not in teacher_view(dict(data, journal_enabled=False), 1, NOW).text
+    assert not advance(state, {"notes": entries}, stamp + 60)["notes"]["pending"]
+    assert not state["notes"]["pending"]

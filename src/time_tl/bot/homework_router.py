@@ -156,6 +156,7 @@ class HomeworkUx:
                 (Button("📋 На сьогодні", "school:today"), Button("🏫 На завтра", "school:view")),
                 (Button("📅 Завдання на дату", "school:pick"),),
                 (Button("🎓 Оцінки й середній бал", "school:grades"),),
+                (Button("💬 Повідомлення вчителів", "school:notes"),),
                 (Button("🔐 Підключити Мою школу", "school:link"),),
             )
             if school.enabled()

@@ -95,6 +95,7 @@ def marks(html: str, details: dict[str, tuple[str, str]] | None = None) -> dict[
 
 def notes(html: str) -> dict[str, str]:
     result = {}
+    dates: dict[str, datetime] = {}
     for row in rows(html, ["Дата запису", "Працівник", "Дата уроку", "Тип", "Текст"]):
         cells = [clean(c) for c in row.find_all("td", recursive=False)]
         if len(cells) < 5:
@@ -111,6 +112,7 @@ def notes(html: str) -> dict[str, str]:
         key = ("" if lesson else "u") + digest(
             repr((posted, author, date if lesson else "", kind, body))
         )
+        dates[key] = recorded
         text = re.sub(r"https?://\S+", "[посилання в щоденнику]", body)
         if len(text) > 1500:
             text = text[:1500] + "… Повний текст у щоденнику."
@@ -118,7 +120,7 @@ def notes(html: str) -> dict[str, str]:
             f"💬 Повідомлення вчителя · {kind[:64]}\n"
             f"{lesson}Запис · {recorded:%d.%m.%Y %H:%M}\n\n{text}"
         )
-    return result
+    return {key: result[key] for key in sorted(result, key=dates.__getitem__, reverse=True)}
 
 
 async def page(client: httpx.AsyncClient, path: str) -> str:
@@ -206,6 +208,15 @@ def advance(old: dict[str, Any], fresh: dict[str, dict[str, str]], now: int) -> 
             and bool(kind in fresh or prior.get("undated_initialized")),
             initialized=bool(prior.get("initialized") or kind in fresh),
         )
+        if kind == "notes":
+            # Only the current school page is mirrored, inside the encrypted opt-in snapshot.
+            # The list is independent of seen/pending, including the initial baseline.
+            if kind in fresh:
+                state[kind]["history"] = list(fresh[kind].values())[:100]
+                state[kind]["checked"] = now
+            elif "history" in prior:
+                state[kind]["history"] = prior["history"]
+                state[kind]["checked"] = prior.get("checked", 0)
     return state
 
 

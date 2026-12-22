@@ -204,7 +204,7 @@ def render(
             rows.append((Button("🔕 Вимкнути ДЗ після уроків та зміни", "school:off"),))
         else:
             rows.append((Button("🔔 Отримувати ДЗ після уроків та зміни", "school:on"),))
-    rows.append((Button("🎓 Підсумкові оцінки й середній бал", "school:grades"),))
+    rows.append((Button("🎓 Оцінки", "school:grades"), Button("💬 Повідомлення", "school:notes")))
     rows.append((Button("📅 Обрати дату", f"school:pick:{day:%Y%m%d}"),))
     rows.append(
         (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Налаштування", "school:settings"))
@@ -332,6 +332,7 @@ def build_school_router() -> Any:
             "link": (2,),
             "settings": (2,),
             "grades": (2, 3),
+            "notes": (2, 3),
             "clock": (2,),
             "journalon": (2,),
             "journaloff": (2,),
@@ -346,9 +347,10 @@ def build_school_router() -> Any:
                 today = datetime.now(KYIV).date()
                 month = datetime.strptime(parts[2], "%Y%m%d").date() if len(parts) > 2 else today
                 view = picker(month, today)
-            elif action == "grades":
+            elif action in {"grades", "notes"}:
                 data = await asyncio.to_thread(store.read, uid)
-                view = grade_view(data, int(parts[2]) if len(parts) == 3 else 0, datetime.now(KYIV))
+                renderer = grade_view if action == "grades" else teacher_view
+                view = renderer(data, int(parts[2]) if len(parts) == 3 else 0, datetime.now(KYIV))
             elif action == "link":
                 code = await asyncio.to_thread(store.issue, uid)
                 await state.set_state(Pair.code)
@@ -518,3 +520,37 @@ def grade_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
     if pages > 1:
         text += f"\n\nСторінка {index + 1}/{pages}"
     return View(text, ((nav,) if nav else ()) + back)
+
+
+def teacher_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
+    back = (
+        (Button("⚙️ Налаштування", "school:settings"),),
+        (*HOME, Button("🏠 Головне меню", "menu:home")),
+    )
+    title = "💬 Повідомлення вчителів"
+    if not data or not data.get("journal_enabled"):
+        return View(
+            title + "\n\nДля перегляду увімкніть оцінки й повідомлення у «Моя школа».", back
+        )
+    notes = data.get("journal", {}).get("notes", {})
+    if data.get("error") or "history" not in notes:
+        return View(title + "\n\nЧекаємо на оновлення розділу «Похвали/Зауваження».", back)
+    entries = notes["history"]
+    if not entries:
+        return View(title + "\n\nУ завантаженому списку немає повідомлень.", back)
+    index = max(0, min(index, len(entries) - 1))
+    nav = tuple(
+        Button(label, f"school:notes:{i}")
+        for label, i in (("‹ Новіші", index - 1), ("Старіші ›", index + 1))
+        if 0 <= i < len(entries)
+    )
+    stamp = notes.get("checked", 0)
+    status = (
+        ""
+        if notes.get("ready") and 0 <= now.timestamp() - stamp <= 2100
+        else "\n⚠️ Збережена копія · дані можуть бути застарілими."
+    )
+    return View(
+        f"{title} · {index + 1}/{len(entries)}{status}\n\n{entries[index]}",
+        ((nav,) if nav else ()) + back,
+    )

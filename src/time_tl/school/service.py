@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import sqlite3
 from collections.abc import AsyncIterator
@@ -53,7 +54,23 @@ async def watch_notes(store: Store, uid: int, generation: str, client: httpx.Asy
                 entries = notes(await page(client, NOTES))
                 if not store.update_notes(uid, generation, entries):
                     return
-            except Exception:
+            except httpx.HTTPStatusError as exc:
+                # Login redirect, revoked access or rate limit: wait for the next full sync.
+                if exc.response.status_code < 500:
+                    logging.getLogger(__name__).warning(
+                        "School feedback polling paused (HTTP %s)", exc.response.status_code
+                    )
+                    return
+                logging.getLogger(__name__).warning("School feedback service unavailable")
+            except (httpx.RequestError, sqlite3.OperationalError, ValueError, TimeoutError) as exc:
+                # Do not discard the whole session on one timeout or malformed response.
+                logging.getLogger(__name__).warning(
+                    "School feedback poll skipped (%s)", type(exc).__name__
+                )
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "School feedback polling paused (%s)", type(exc).__name__
+                )
                 return
     finally:
         await client.aclose()
