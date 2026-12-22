@@ -415,6 +415,8 @@ async def daily_report_deliverable(
             return False
         user = await session.get(User, scope.user_id, with_for_update=lock)
         scope = await session.get(AlertScope, identifier, with_for_update=lock)
+        if scope is None:
+            return False
         binding = scope_binding(scope)
         start, end = report_window(now)
         expiry = end + timedelta(minutes=10)

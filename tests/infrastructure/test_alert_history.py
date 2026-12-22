@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -505,3 +505,25 @@ class AlertHistoryPostgresTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReportScopeRaceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_scope_disappears_before_final_lock(self):
+        session = AsyncMock()
+        session.scalars.return_value = SimpleNamespace(
+            one_or_none=lambda: SimpleNamespace(user_id=uuid4())
+        )
+        session.get.side_effect = [SimpleNamespace(), None]
+        row = SimpleNamespace(
+            payload={}, aggregate_id=str(uuid4()), event_type="ALERT_DAILY_SUMMARY",
+            aggregate_type="alert_scope",
+        )
+        with (
+            patch("time_tl.infrastructure.db.alert_history.validate_report_payload"),
+            patch("time_tl.infrastructure.db.alert_history.scope_binding") as binding,
+        ):
+            self.assertFalse(
+                await daily_report_deliverable(session, row, datetime.now(KYIV), lock=True)
+            )
+            self.assertEqual(session.get.await_count, 2)
+            binding.assert_not_called()

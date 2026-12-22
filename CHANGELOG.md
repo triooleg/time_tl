@@ -8,6 +8,8 @@ deployments and their verification.
 
 ## 0.2.5.post15
 
+- Skip a daily summary if its territory record disappears before the final delivery check.
+
 - Refresh and retain every published DTEK Dnipro schedule every five minutes, even without subscribers. Keep other operators scoped to demand.
 - Guide DTEK users through address lookup only. When the directory has no confirmed line, keep the street for another attempt and leave the current subscription unchanged.
 
