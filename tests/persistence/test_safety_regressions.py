@@ -2006,6 +2006,47 @@ class SafetyPersistenceRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.dispatch_started_at, now)
         self.assertEqual(message.last_error_code, "delivery_outcome_indeterminate")
 
+    async def test_private_refusal_preserves_recipient_disable_policy(self):
+        from unittest.mock import patch
+
+        now = datetime.now(UTC)
+        for kind, policy in (
+            ("WEATHER_DAILY", "disable_weather_for_failed_recipient"),
+            ("POWER_MAP_SCHEDULE_CHANGED", "disable_map_for_failed_recipient"),
+        ):
+            message = OutboxMessage(
+                id=uuid4(), event_type=kind, claimed_at=now, dispatch_started_at=now, attempts=0
+            )
+            session = FinalDeliverySession({OutboxMessage: message})
+            repo = PostgresSenderRepository(
+                lambda session=session: AsyncContext(session),
+                stale_after_seconds=120, clock=lambda: now,
+            )
+            with patch("time_tl.infrastructure.db.workers." + policy) as disable:
+                await repo.mark_dead(str(message.id), error_code="telegram_recipient_refused")
+                disable.assert_awaited_once_with(session, message, now)
+            self.assertEqual(message.last_error_code, "telegram_recipient_refused")
+            self.assertIsNone(message.indeterminate_at)
+
+    async def test_private_chat_refusal_is_terminal_and_not_a_delivery(self):
+        now = datetime.now(UTC)
+        message = OutboxMessage(
+            id=uuid4(), event_type="ALERT_STARTED", aggregate_type="alert_scope",
+            claimed_at=now, dispatch_started_at=now, attempts=0,
+        )
+        session = FinalDeliverySession({OutboxMessage: message})
+        repo = PostgresSenderRepository(
+            lambda: AsyncContext(session), stale_after_seconds=120, clock=lambda: now
+        )
+        await repo.mark_dead(str(message.id), error_code="telegram_recipient_refused")
+        self.assertEqual(message.attempts, 1)
+        self.assertEqual(message.dispatch_started_at, now)
+        self.assertEqual(message.dead_at, now)
+        self.assertEqual(message.last_error_code, "telegram_recipient_refused")
+        self.assertIsNone(message.indeterminate_at)
+        self.assertIsNone(message.claimed_at)
+        self.assertIsNone(message.delivered_at)
+
     async def test_removed_lesson_reference_is_not_retargeted_to_replacement(self):
         old_id = uuid4()
         rule_id = uuid4()

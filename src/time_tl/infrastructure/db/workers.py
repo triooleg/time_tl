@@ -1633,13 +1633,28 @@ class PostgresSenderRepository:
                 if row.event_type in POWER_MAP_EVENT_TYPES and error_code in {
                     "telegram_forbidden",
                     "telegram_permanent",
+                    "telegram_recipient_refused",
                 }:
                     await disable_map_for_failed_recipient(session, row, self._current_time())
                 if row.event_type in WEATHER_EVENT_TYPES and error_code in {
                     "telegram_forbidden",
                     "telegram_permanent",
+                    "telegram_recipient_refused",
                 }:
                     await disable_weather_for_failed_recipient(session, row, self._current_time())
+                if (
+                    error_code == "telegram_recipient_refused"
+                    and row.dispatch_started_at is not None
+                    and row.claimed_at is not None
+                    and row.indeterminate_at is None
+                    and row.attempts == 0
+                ):
+                    # Keep the dispatch marker for audit. Never requeue a rejected send.
+                    row.dead_at = self._current_time()
+                    row.claimed_at = None
+                    row.attempts = 1
+                    row.last_error_code = error_code
+                    return
                 if row.dispatch_started_at is not None:
                     self._mark_indeterminate(row, self._current_time())
                     return

@@ -6,6 +6,13 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post18
+
+- Record explicit private-chat blocks and deactivated users as one failed dispatch.
+  Ship the paired monitor update to isolate these refusals without stopping unrelated
+  services. Unknown delivery outcomes still require protected recovery and never replay.
+  The production controller retains its two-minute restart delay.
+
 ## 0.2.5.post17
 
 - Enable homework, changes, unfinished tasks at 18:00 Kyiv time, grades, absences and teacher

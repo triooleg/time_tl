@@ -69,6 +69,14 @@ class AiogramTelegramTransport:
                     retryable=True,
                     retry_after_seconds=float(retry_after),
                 ) from exc
+            if name == "TelegramForbiddenError" and message.chat_id > 0:
+                from aiogram.exceptions import TelegramForbiddenError
+
+                if isinstance(exc, TelegramForbiddenError) and exc.message in {
+                    "Forbidden: bot was blocked by the user",
+                    "Forbidden: user is deactivated",
+                }:
+                    raise TelegramSendError("telegram_recipient_refused", retryable=False) from None
             if name in {"TelegramBadRequest", "TelegramForbiddenError", "TelegramNotFound"}:
                 raise TelegramSendError("telegram_permanent", retryable=False) from exc
             raise TelegramSendError("telegram_transport", retryable=True) from exc

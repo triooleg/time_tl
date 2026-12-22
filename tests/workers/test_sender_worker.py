@@ -460,3 +460,26 @@ class SenderWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecipientRefusalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_explicit_private_refusals_are_isolated(self):
+        from aiogram.exceptions import TelegramForbiddenError
+        from aiogram.methods import SendMessage
+
+        for target, detail, code in (
+            (42, "bot was blocked by the user", "telegram_recipient_refused"),
+            (42, "user is deactivated", "telegram_recipient_refused"),
+            (-42, "bot was blocked by the user", "telegram_permanent"),
+            (42, "unknown rejection", "telegram_permanent"),
+        ):
+            class Client:
+                async def send_message(self, detail=detail, **kwargs):
+                    raise TelegramForbiddenError(
+                        method=SendMessage(**kwargs), message="Forbidden: " + detail
+                    )
+
+            with self.assertRaises(TelegramSendError) as caught:
+                await AiogramTelegramTransport(Client).send(TelegramMessage(target, "example"))
+            self.assertEqual(caught.exception.code, code)
+            self.assertFalse(caught.exception.retryable)
