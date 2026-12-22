@@ -95,6 +95,8 @@ class AsyncAdminRepository(Protocol):
 
     async def set_settings(self, values: dict[str, Any], owner: str, action: str) -> None: ...
 
+    async def audience_rows(self) -> list[dict[str, Any]]: ...
+
     async def dashboard_aggregates(self) -> dict[str, Any]: ...
 
     async def get_backup_control(self) -> dict[str, Any]: ...
@@ -613,6 +615,12 @@ def create_async_admin_app(
             "Агрегированные данные PostgreSQL ещё не подключены.",
             "Ожидаем локальные агрегаты.",
         )
+        from .audience import PANEL
+
+        page = page.replace(
+            "Только агрегаты; персональные данные и расписания не отображаются.</p>",
+            "Загружаем статистику…</p>" + PANEL,
+        )
         if weather_admin is not None:
             page = page.replace(
                 "</main>",
@@ -741,6 +749,32 @@ def create_async_admin_app(
         except AttributeError:
             return HTMLResponse("Управление копиями недоступно.", 503)
         return RedirectResponse("/backups?saved=1", 303)
+
+    @app.get("/api/audience")
+    async def audience_api(request: Request) -> JSONResponse:
+        from .audience import connections, summarize
+
+        session, _ = await session_for(request, touch=False)
+        if not session or session.must_change_password:
+            return JSONResponse({"detail": "unauthorized"}, 401)
+        rows = await repository.audience_rows()
+        return JSONResponse(summarize(rows, await connections(socket)))
+
+    @app.post("/api/audience/school")
+    async def school_names(request: Request, page: int = 0) -> JSONResponse:
+        from .audience import PAGE_SIZE, connections
+
+        session, _ = await session_for(request, touch=False)
+        if not session or session.must_change_password:
+            return JSONResponse({"detail": "unauthorized"}, 401)
+        if page < 0 or not compare_digest(session.csrf_token, request.headers.get("x-csrf-token", "")):
+            return JSONResponse({"detail": "forbidden"}, 403)
+        school = await connections(socket, names=True)
+        if school is None:
+            return JSONResponse({"detail": "unavailable"}, 503)
+        names = [school[row["uid"]][1] for row in await repository.audience_rows() if row["uid"] in school]
+        start = page * PAGE_SIZE
+        return JSONResponse({"names": names[start:start + PAGE_SIZE], "more": len(names) > start + PAGE_SIZE})
 
     @app.get("/api/dashboard")
     async def dashboard_api(request: Request) -> JSONResponse:

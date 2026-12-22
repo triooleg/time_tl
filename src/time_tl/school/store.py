@@ -55,6 +55,19 @@ class Store:
                 uid INTEGER PRIMARY KEY, ticket TEXT UNIQUE, expires INTEGER,
                 proof TEXT, pending BLOB)""")
 
+    def connection_stats(self, names: bool = False) -> list[tuple[int, bool, str]]:
+        rows = []
+        with closing(sqlite3.connect(self.path, timeout=1)) as db:
+            db.execute("PRAGMA query_only=ON")
+            for uid, blob in db.execute(
+                "SELECT uid,snapshot FROM account "
+                "WHERE updated IS NOT NULL AND snapshot IS NOT NULL"
+            ):
+                data = self.decode(uid, blob)
+                notices = bool(data.get("notify") or data.get("journal_enabled"))
+                rows.append((uid, notices, data.get("school_name", "") if names else ""))
+        return rows
+
     def issue(self, uid: int) -> str:
         code = secrets.token_urlsafe(18)
         with self.db() as db:

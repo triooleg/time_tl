@@ -6,6 +6,13 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post19
+
+- Split Telegram accounts and schedules, and show subscription counts by service.
+- Record recent private interactions and explicit membership changes from rollout onward.
+- Show linked school account names from the authenticated journal in a separate owner-only
+  list. Keep names in encrypted school snapshots and remove them on unlink.
+
 ## 0.2.5.post18
 
 - Record explicit private-chat blocks and deactivated users as one failed dispatch.

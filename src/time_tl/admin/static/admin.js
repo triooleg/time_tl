@@ -35,7 +35,7 @@
     const provider=data.provider||{};
     const overview=document.querySelectorAll('#overview article');
     setText(overview[0]?.querySelector('strong'),String(aggregates.users??'Данные недоступны'));
-    setText(overview[0]?.querySelector('p'),`Профили: ${aggregates.profiles??'данные недоступны'}`);
+    setText(overview[0]?.querySelector('p'),`Расписаний: ${aggregates.profiles??'данные недоступны'}`);
     const active=count(aggregates.alert_states,'ACTIVE');
     setText(overview[1]?.querySelector('strong'),String(active??'Данные недоступны'));
     setText(overview[2]?.querySelector('strong'),String(aggregates.outbox_pending??'Данные недоступны'));
@@ -56,17 +56,10 @@
 
     const delivery=document.querySelector('#delivery p');
     setText(delivery,`Ожидают: ${aggregates.outbox_pending??'—'} · повторы: ${aggregates.outbox_retrying??'—'} · доставлено: ${aggregates.outbox_delivered??'—'} · постоянные ошибки: ${aggregates.outbox_dead??'—'}`);
-    const userParagraphs=document.querySelectorAll('#users p');
-    setText(userParagraphs[0],`Пользователи: ${aggregates.users??'—'} · профили: ${aggregates.profiles??'—'}. Только агрегаты.`);
-    const modeLabels={lessons:'уроки',lessons_only:'уроки',lessons_and_sirens:'уроки + тревоги',alerts_only:'только тревоги',sirens_only:'только тревоги',other:'другое'};
-    const modeText=Object.entries(aggregates.modes||{}).map(([key,value])=>`${modeLabels[key]||'другое'}: ${value}`).join(' · ');
-    let modeParagraph=userParagraphs[1];
-    if(!modeParagraph){
-      modeParagraph=document.createElement('p');
-      document.getElementById('users')?.append(modeParagraph);
-    }
-    setText(modeParagraph,modeText?`Режимы: ${modeText}`:'Режимы: данных ещё нет.');
-
+    setText(document.querySelector('#users > p'),`Всего пользователей: ${aggregates.users??'—'} · Создано расписаний: ${aggregates.profiles??'—'}`);
+    const modeLabels={lessons:'уроки',lessons_only:'уроки',lessons_and_sirens:'уроки + тревоги',lessons_and_alerts:'уроки + тревоги',alerts_only:'только тревоги',sirens_only:'только тревоги',other:'другое'};
+    const modes=Object.entries(aggregates.modes||{}).map(([key,n])=>`${modeLabels[key.toLowerCase()]||'другое'}: ${n}`);
+    setText(document.getElementById('audience-modes'),modes.length?'Режимы: '+modes.join(' · '):'');
     const cards=document.querySelectorAll('#metrics article');
     const host=data.host||{};
     setText(cards[0],textMetric('CPU',host.cpu));
@@ -114,6 +107,68 @@
       setText(updated,'Не удалось обновить панель. Данные провайдера не изменялись из-за этого действия. Возможно, данные устарели.');
       updated.classList.add('critical');
     }finally{button.disabled=false;}
+  }
+  const audience=document.getElementById('audience');
+  if(audience){
+    let busy=false;
+    const updateCounts=async()=>{
+      if(busy||document.hidden)return;
+      busy=true;
+      let stats={};
+      try{
+        const response=await fetch('/api/audience',{cache:'no-store'});
+        if(response.ok)stats=await response.json();
+      }catch{stats={};}
+      finally{
+        audience.querySelectorAll('[data-count]').forEach(el=>{
+          const count=stats[el.dataset.count];
+          el.textContent=Number.isSafeInteger(count)&&count>=0?String(count):'—';
+        });
+        busy=false;
+      }
+    };
+    const dir=document.getElementById('school-directory');
+    const list=dir.querySelector('ol'), status=dir.querySelector('[role=status]');
+    const prev=dir.querySelector('[data-prev]'), next=dir.querySelector('[data-next]');
+    let revision=0, page=0;
+    const show=async(index)=>{
+      const current=++revision;
+      list.replaceChildren();
+      prev.hidden=next.hidden=true;
+      status.textContent='';
+      if(!dir.open)return;
+      status.textContent='Загружаем список…';
+      try{
+        const csrf=document.querySelector('form[action="/logout"] input[name="csrf"]').value;
+        const res=await fetch('/api/audience/school?page='+index,{
+          method:'POST',cache:'no-store',headers:{'X-CSRF-Token':csrf}
+        });
+        if(!res.ok)throw new Error();
+        const data=await res.json();
+        if(current!==revision||!dir.open)return;
+        page=index;
+        list.start=index*8+1;
+        for(const name of data.names){
+          const li=document.createElement('li');
+          li.textContent=name||'Дневник не передал имя';
+          list.append(li);
+        }
+        status.textContent=data.names.length?'':'Подключений нет.';
+        prev.hidden=index===0;
+        next.hidden=!data.more;
+      }catch{
+        if(current===revision)status.textContent='Список недоступен. Откройте его ещё раз.';
+      }
+    };
+    dir.addEventListener('toggle',()=>show(0));
+    prev.onclick=()=>show(page-1);
+    next.onclick=()=>show(page+1);
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden){dir.open=false;show(0);}else updateCounts();
+    });
+    button?.addEventListener('click',updateCounts);
+    setInterval(updateCounts,60000);
+    updateCounts();
   }
   button?.addEventListener('click',refresh);
   document.addEventListener('visibilitychange',()=>{clearInterval(timer);timer=setInterval(refresh,document.hidden?60000:15000);});

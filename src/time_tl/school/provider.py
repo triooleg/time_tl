@@ -17,6 +17,23 @@ GRID = "/odata/NamuDarbaiOData"
 WEEK = "/TvarkarascioIrasas/MokinioTvarkarastis"
 
 
+def school_account_name(page: str) -> str:
+    """Only the account dropdown containing the school's sign-out action."""
+    soup = BeautifulSoup(page, "html.parser")
+    matches = soup.select(
+        '.navbar .nav-item.dropdown:has(a[href="/Prisijungimas/Atsijungti"]) '
+        '> a.dropdown-toggle > span.clearfix'
+    )
+    if len(matches) != 1:
+        return ""
+    value = " ".join(matches[0].get_text(" ", strip=True).split())
+    if not 2 <= len(value) <= 140 or not any(c.isalpha() for c in value):
+        return ""
+    if any(not c.isalpha() and c not in " -’ʼ'." for c in value):
+        return ""
+    return value
+
+
 class LoginRequired(Exception):
     pass
 
@@ -227,6 +244,7 @@ async def fetch(
             if journal_state is not None and pupil
             else {},
             "pupil": pupil,
+            "school_name": school_account_name(week.text),
             "for": tomorrow.isoformat(),
             "lessons": lessons,
             "items": list(tasks.values()),

@@ -1135,6 +1135,35 @@ class AsyncPostgresAdminRepository:
             ),
         )
 
+    async def audience_rows(self) -> list[dict[str, Any]]:
+        from sqlalchemy import text
+
+        # One row per account. Never join lessons, message bodies or student records.
+        async with self._factory() as session:
+            result = await session.execute(text("""
+                SELECT u.id::text AS id, u.telegram_user_id AS uid,
+                    u.mode IS NOT NULL AS configured,
+                    coalesce(u.alerts_enabled AND u.mode IN ('ALERTS_ONLY','LESSONS_AND_ALERTS')
+                        AND a.selected_region_id = u.confirmed_region_id, false) AS alerts,
+                    coalesce(u.lessons_enabled AND u.mode IN ('LESSONS_ONLY','LESSONS_AND_ALERTS')
+                        AND EXISTS (SELECT 1 FROM schedule_profiles p
+                                    WHERE p.user_id=u.id AND p.is_active), false) AS lessons,
+                    u.calendar_reminder_generation IS NOT NULL AS calendar,
+                    coalesce(w.weather_enabled AND w.forecast_requested AND (
+                        w.daily_forecast_enabled OR w.rain_alert_enabled OR w.snow_alert_enabled
+                        OR w.wind_alert_enabled OR w.temperature_alert_enabled
+                        OR w.frost_alert_enabled), false) AS weather,
+                    pref.value AS power, addr.value AS binding, act.value AS activity
+                FROM users u
+                LEFT JOIN alert_scopes a ON a.user_id=u.id
+                LEFT JOIN user_weather_preferences w ON w.user_id=u.id
+                LEFT JOIN runtime_settings pref ON pref.key='power_api_user_pref:'||u.id::text
+                LEFT JOIN runtime_settings addr ON addr.key='power_api_address_binding:'||u.id::text
+                LEFT JOIN runtime_settings act ON act.key='bot_activity:'||u.id::text
+                ORDER BY u.id
+            """))
+            return [dict(row) for row in result.mappings()]
+
     async def dashboard_aggregates(self) -> dict[str, Any]:
         async with self._factory() as session:
             users = await session.scalar(select(func.count()).select_from(User))

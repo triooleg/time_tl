@@ -228,6 +228,30 @@ class AsyncEndpointTests(unittest.TestCase):
         self.assertFalse(self.repo.owner.must_change_password)
         self.assertFalse(self.repo.sessions)
 
+    def test_school_names_are_separate_and_owner_only(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        route = "/api/audience/school"
+        self.assertEqual(self.client.post(route).status_code, 401)
+        self.assertEqual(self.client.get("/api/audience").status_code, 401)
+        self.repo.owner.must_change_password = False
+        self.repo.owner.bootstrap_expires_at = None
+        self.login()
+        page = self.client.get("/").text
+        self.assertIn('id="school-directory"', page)
+        self.assertEqual(self.client.post(route).status_code, 403)
+        with (
+            patch.object(self.repo, "audience_rows", AsyncMock(return_value=[{"uid": 19}]),
+                         create=True),
+            patch("time_tl.admin.audience.connections", AsyncMock(
+                return_value={19: (True, "Учень"), 20: (True, "Orphan")}
+            )),
+        ):
+            response = self.client.post(route, headers={"X-CSRF-Token": self.csrf(page)})
+            self.assertEqual(response.json(), {"names": ["Учень"], "more": False})
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertNotIn("Учень", self.client.get("/api/dashboard").text)
+
     def test_dashboard_whitelists_aggregate_data_and_audits_settings(self) -> None:
         self.repo.owner.must_change_password = False
         self.repo.owner.bootstrap_expires_at = None

@@ -52,6 +52,31 @@ class AsyncPostgresAccountRepository:
         self._factory = factory
         self._link_codec = link_codec
 
+    async def record_interaction(self, uid: int, stamp: int, blocked: bool | None) -> None:
+        """One last interaction and one membership status per registered account."""
+        from sqlalchemy import text
+
+        async with self._factory() as session, session.begin():
+            await session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            row = await session.scalar(
+                select(User.id).where(User.telegram_user_id == uid).with_for_update()
+            )
+            if row is None:
+                return
+            key = "bot_activity:" + str(row)
+            current = await session.get(RuntimeSetting, key, with_for_update=True)
+            data = dict(current.value) if current else {}
+            if blocked is None:
+                if data.get("seen", 0) >= stamp - 60:
+                    return
+                data["seen"] = stamp
+            elif stamp >= data.get("membership", 0):
+                data.update(membership=stamp, blocked=blocked)
+            if current:
+                current.value = data
+            else:
+                session.add(RuntimeSetting(key=key, value=data, updated_by="bot"))
+
     async def get_or_create(self, user_id: int) -> UserAccount:
         async with self._factory() as session:
             async with session.begin():
@@ -170,6 +195,7 @@ class AsyncPostgresAccountRepository:
                     delete(RuntimeSetting).where(
                         RuntimeSetting.key.in_(
                             (
+                                "bot_activity:" + str(user.id),
                                 "power_api_user_pref:" + str(user.id),
                                 "power_api_address_binding:" + str(user.id),
                                 "power_api_status_state:" + str(user.id),

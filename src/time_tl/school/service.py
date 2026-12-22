@@ -41,6 +41,8 @@ background:#eef4ff;padding:.6rem;border-radius:.5rem}</style>
 нагадає про невиконані завдання на завтра. У налаштуваннях «Моєї школи» можна
 змінити час або вимкнути ці сповіщення.</p>
 <form method="post" autocomplete="off">
+<p>Після підключення адміністратор Time TL бачитиме ім’я з профілю «Моя школа».
+Після відключення щоденника ім’я видаляється.</p>
 <label>Код з бота<input required name="code" maxlength="40"></label>
 <label>Логін<input required name="login" maxlength="256"></label>
 <label>Пароль<input required name="password" type="password" maxlength="512"></label>
@@ -192,6 +194,15 @@ def create_app() -> FastAPI:
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
         "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     }
+
+    @app.get("/internal/connections")
+    def connections(request: Request, names: bool = False) -> list[tuple[int, bool, str]]:
+        # Only the private Unix socket, never the public pairing form or TCP.
+        if request.client is not None or request.headers.get("host") != "localhost":
+            from fastapi import HTTPException
+
+            raise HTTPException(404)
+        return store.connection_stats(names)
 
     @app.get("/school")
     async def form() -> HTMLResponse:

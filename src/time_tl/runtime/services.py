@@ -890,6 +890,10 @@ async def run_bot(settings: Settings) -> None:
             allowlist_guard=allowlist_guard,
             ingress_guard=BoundedTelegramIngressGuard(),
         )
+        if settings.environment.value == "production" and allowlist_guard is None:
+            from time_tl.bot.activity import register_activity
+
+            register_activity(router, repository)
         dispatcher.include_router(router)
         try:
             async with asyncio.TaskGroup() as tasks:
