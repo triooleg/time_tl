@@ -1614,7 +1614,11 @@ class PostgresSenderRepository:
                 if row.dispatch_started_at is not None:
                     self._mark_indeterminate(row, self._current_time())
                     return
-                row.attempts += 1
+                if not (
+                    row.event_type == "SCHOOL_HOMEWORK" and row.aggregate_type == "school"
+                    and error_code == "invalid_school_payload"
+                ):
+                    row.attempts += 1
                 row.dead_at = datetime.now(UTC)
                 row.claimed_at = None
                 row.last_error_code = error_code[:64]

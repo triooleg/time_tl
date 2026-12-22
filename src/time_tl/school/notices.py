@@ -9,7 +9,7 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from time_tl.infrastructure.db.models import OutboxMessage, User
@@ -138,14 +138,33 @@ async def plan(factory: Any, uid: int, now: datetime) -> None:
                 OutboxMessage.aggregate_id == str(owner),
                 OutboxMessage.event_type == KIND,
                 OutboxMessage.payload["day"].astext == day,
-                (OutboxMessage.dead_at.is_(None) | OutboxMessage.indeterminate_at.is_not(None)),
             )
             .order_by(OutboxMessage.created_at.desc())
             .limit(1)
         )
-        if last and not last.delivered_at:
-            return
-        result = notice(data, now, last.payload["keys"] if last else None)
+        previous = None
+        if last:
+            if last.delivered_at:
+                previous = last.payload["keys"]
+            elif (
+                last.dead_at
+                and not last.dispatch_started_at
+                and not last.indeterminate_at
+                and not last.claimed_at
+                and not last.attempts
+                and last.last_error_code
+                in {
+                    "delivery_policy_changed",
+                    "final_delivery_policy_changed",
+                    "invalid_school_payload",
+                }
+            ):
+                # Terminal rows are immutable. Only a known pre-send cancellation
+                # permits a new id, chained to that cancellation for uniqueness.
+                previous = last.payload["previous"]
+            else:
+                return
+        result = notice(data, now, previous)
         if result:
             payload, _ = result
             payload["after"] = str(last.id) if last else ""
@@ -159,24 +178,7 @@ async def plan(factory: Any, uid: int, now: datetime) -> None:
                     payload=payload,
                     available_at=now,
                 )
-                .on_conflict_do_update(
-                    index_elements=["event_key"],
-                    set_={"dead_at": None, "last_error_code": None, "available_at": now},
-                    where=and_(
-                        OutboxMessage.dead_at.is_not(None),
-                        OutboxMessage.delivered_at.is_(None),
-                        OutboxMessage.claimed_at.is_(None),
-                        OutboxMessage.dispatch_started_at.is_(None),
-                        OutboxMessage.indeterminate_at.is_(None),
-                        OutboxMessage.last_error_code.in_(
-                            (
-                                "delivery_policy_changed",
-                                "final_delivery_policy_changed",
-                                "invalid_school_payload",
-                            )
-                        ),
-                    ),
-                )
+                .on_conflict_do_nothing(index_elements=["event_key"])
             )
 
 
