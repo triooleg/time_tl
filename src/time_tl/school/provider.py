@@ -1,6 +1,7 @@
 """Read only student-facing pages of Moia Shkola. No cookies leave the client."""
 
 import re
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -21,6 +22,11 @@ class LoginRequired(Exception):
 def school_date(value: str) -> date:
     dt = datetime.fromisoformat(value)
     return (dt.astimezone(KYIV) if dt.tzinfo else dt).date()
+
+
+def homework_text(value: str) -> str:
+    """Decode section signs only at display time, keeping revision and done flags stable."""
+    return re.sub(r"&(?:amp;)*(?:sect|#0*167|#x0*a7);", "§", value, flags=re.I)
 
 
 def plain(value: str) -> str:
@@ -80,10 +86,13 @@ async def fetch(
     today: date,
     transport: httpx.AsyncBaseTransport | None = None,
     *,
+    session: httpx.AsyncClient | None = None,
     journal_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    async with httpx.AsyncClient(
-        base_url=ORIGIN, transport=transport, timeout=12, trust_env=False
+    async with (
+        nullcontext(session)
+        if session is not None
+        else httpx.AsyncClient(base_url=ORIGIN, transport=transport, timeout=12, trust_env=False)
     ) as client:
         start = await client.get("/")
         start.raise_for_status()

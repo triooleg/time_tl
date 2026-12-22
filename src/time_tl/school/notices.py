@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from time_tl.infrastructure.db.models import OutboxMessage, User
 
-from .provider import KYIV
+from .provider import KYIV, homework_text
 from .store import DEFAULT_REMINDER, Store, digest, revision, secret
 
 KIND = "SCHOOL_HOMEWORK"
@@ -95,7 +95,7 @@ def append_tasks(lines: list[str], items: list[Any], done: list[str]) -> None:
     budget = max(0, 1700 // max(1, len(items)) - 80)
     for item in items:
         flag = "✅ Виконано" if item["submitted"] or revision(item) in done else "⬜ Не виконано"
-        text = item["text"]
+        text = homework_text(item["text"])
         detail = text if len(text) <= budget else text[:budget] + "…"
         line = f"{flag} · {item['subject'][:48]}" + (" (без строку)" if item["undated"] else "")
         if budget:

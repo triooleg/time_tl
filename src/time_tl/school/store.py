@@ -187,7 +187,31 @@ class Store:
             data[name] = value
             if name == "journal_enabled" and not value:
                 data.pop("journal", None)
+                data.pop("summary", None)
             db.execute("UPDATE account SET snapshot=? WHERE uid=?", (self.encode(uid, data), uid))
+
+    def update_notes(self, uid: int, generation: str, entries: dict[str, str] | None) -> bool:
+        from .journal import advance
+
+        now = int(time.time())
+        with self.db() as db:
+            row = db.execute(
+                "SELECT snapshot FROM account WHERE uid=? AND generation=? "
+                "AND error IS NULL AND candidate IS NULL AND updated BETWEEN ? AND ?",
+                (uid, generation, now - 1800, now),
+            ).fetchone()
+            if not row:
+                return False
+            data = self.decode(uid, row[0])
+            if not data.get("journal_enabled"):
+                return False
+            if entries is not None:
+                journal = data.setdefault("journal", {})
+                journal["notes"] = advance(journal, {"notes": entries}, now)["notes"]
+                db.execute(
+                    "UPDATE account SET snapshot=? WHERE uid=?", (self.encode(uid, data), uid)
+                )
+            return True
 
     def encode(self, uid: int, data: dict[str, Any]) -> bytes:
         return self.cache.encrypt(json.dumps([uid, data]).encode())
@@ -226,6 +250,7 @@ class Store:
             updates = result.get("school_updates", {})
             result = {k: v for k, v in result.items() if k != "school_updates"}
             if old.get("journal_enabled"):
+                result["summary"] = updates.get("summary", {})
                 result["journal"] = advance(old.get("journal", {}), updates, int(time.time()))
             current = {revision(item) for item in result["items"]}
             done = sorted(set(old["done"]) & current)

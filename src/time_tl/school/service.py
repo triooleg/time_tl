@@ -9,11 +9,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from urllib.parse import parse_qs
 
+import httpx
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 
-from .provider import KYIV, LoginRequired, fetch
+from .provider import KYIV, ORIGIN, LoginRequired, fetch
 from .store import Store, secret
 
 FORM = """<!doctype html><html lang="uk"><meta charset="utf-8">
@@ -40,7 +41,31 @@ background:#eef4ff;padding:.6rem;border-radius:.5rem}</style>
 <button>Отримати код підтвердження</button></form></html>"""
 
 
-async def sync_one(store: Store, key: Fernet, claim: sqlite3.Row) -> None:
+async def watch_notes(store: Store, uid: int, generation: str, client: httpx.AsyncClient) -> None:
+    from .journal import NOTES, notes, page
+
+    try:
+        for _ in range(29):
+            await asyncio.sleep(60)
+            try:
+                if not store.update_notes(uid, generation, None):
+                    return
+                entries = notes(await page(client, NOTES))
+                if not store.update_notes(uid, generation, entries):
+                    return
+            except Exception:
+                return
+    finally:
+        await client.aclose()
+
+
+async def sync_one(
+    store: Store,
+    key: Fernet,
+    claim: sqlite3.Row,
+    watchers: dict[int, asyncio.Task[None]] | None = None,
+) -> None:
+    session = None
     try:
         uid, login, password = json.loads(key.decrypt(claim["secret"]))
         if uid != claim["uid"]:
@@ -48,10 +73,12 @@ async def sync_one(store: Store, key: Fernet, claim: sqlite3.Row) -> None:
         async with asyncio.timeout(100):
             account = store.read(uid)
             if account and account.get("journal_enabled"):
+                session = httpx.AsyncClient(base_url=ORIGIN, timeout=12, trust_env=False)
                 result = await fetch(
                     login,
                     password,
                     datetime.now(KYIV).date(),
+                    session=session,
                     journal_state=account.get("journal", {}),
                 )
             else:
@@ -63,14 +90,41 @@ async def sync_one(store: Store, key: Fernet, claim: sqlite3.Row) -> None:
         store.finish(claim, None, "unavailable")
     else:
         store.finish(claim, result, None)
+        if watchers is not None and session is not None and result.get("pupil"):
+            # Keep only this pupil's authenticated session in memory during the sync interval.
+            for owner in list(watchers):
+                if watchers[owner].done():
+                    watchers.pop(owner)
+            if len(watchers) < 128:
+                watchers[uid] = asyncio.create_task(
+                    watch_notes(store, uid, claim["generation"], session)
+                )
+                session = None
+    finally:
+        if session is not None:
+            await session.aclose()
 
 
 async def run(store: Store, key: Fernet) -> None:
+    watchers: dict[int, asyncio.Task[None]] = {}
+    try:
+        await run_claims(store, key, watchers)
+    finally:
+        for task in watchers.values():
+            task.cancel()
+        await asyncio.gather(*watchers.values(), return_exceptions=True)
+
+
+async def run_claims(store: Store, key: Fernet, watchers: dict[int, asyncio.Task[None]]) -> None:
     while True:
         try:
             row = store.claim()
             if row:
-                await sync_one(store, key, row)
+                prior = watchers.pop(row["uid"], None)
+                if prior:
+                    prior.cancel()
+                    await asyncio.gather(prior, return_exceptions=True)
+                await sync_one(store, key, row, watchers)
         except Exception:
             await asyncio.sleep(10)
         else:

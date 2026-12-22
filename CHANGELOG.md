@@ -6,7 +6,14 @@ deployments and their verification.
 
 ## Unreleased
 
-## 0.2.5.post10 — candidate
+## 0.2.5.post11 — candidate
+
+- Show semester results by subject and the student's comparison-page average with independent periods.
+- Check teacher feedback every minute during an active opted-in school session, including notes without a lesson date.
+- Separate homework without a deadline from tomorrow's due count in My Day.
+- Render section signs in homework, My Day and reminders without changing completion or delivery keys.
+
+## 0.2.5.post10
 
 - Fix homework delivery in the sender using the verified release flag and school configuration.
 - Send tomorrow’s checklist after class, then only changes. Remind about unfinished work at 18:00 Kyiv time or a user-selected time.

@@ -100,17 +100,23 @@ def notes(html: str) -> dict[str, str]:
         if len(cells) < 5:
             raise ValueError("partial note")
         posted, author, date, kind, body = cells[:5]
-        if not body or not date or date in ("-", "—"):
+        if not body:
             continue
-        when = datetime.strptime(date, "%d.%m.%Y")
+        lesson = (
+            ""
+            if date in ("", "-", "—")
+            else datetime.strptime(date, "%d.%m.%Y").strftime("Урок · %d.%m.%Y\n")
+        )
         recorded = datetime.strptime(posted, "%d.%m.%Y %H:%M")
-        key = digest(repr((posted, author, date, kind, body)))
+        key = ("" if lesson else "u") + digest(
+            repr((posted, author, date if lesson else "", kind, body))
+        )
         text = re.sub(r"https?://\S+", "[посилання в щоденнику]", body)
         if len(text) > 1500:
             text = text[:1500] + "… Повний текст у щоденнику."
         result[key] = (
             f"💬 Повідомлення вчителя · {kind[:64]}\n"
-            f"Урок · {when:%d.%m.%Y}\nЗапис · {recorded:%d.%m.%Y %H:%M}\n\n{text}"
+            f"{lesson}Запис · {recorded:%d.%m.%Y %H:%M}\n\n{text}"
         )
     return result
 
@@ -153,7 +159,14 @@ async def collect_marks(client: httpx.AsyncClient, prior: dict[str, Any]) -> dic
 
 
 async def collect(client: httpx.AsyncClient, prior: dict[str, Any]) -> dict[str, dict[str, str]]:
-    found = {}
+    found: dict[str, dict[str, str]] = {}
+    summary = {}
+    for field, path, parser in (("average", AVERAGE, average), ("finals", FINALS, finals)):
+        try:
+            summary[field] = parser(await page(client, path))
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            pass
+    found["summary"] = summary
     try:
         found["marks"] = await collect_marks(client, prior.get("marks", {}))
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
@@ -176,6 +189,12 @@ def advance(old: dict[str, Any], fresh: dict[str, dict[str, str]], now: int) -> 
             pending = {k: v for k, v in pending.items() if k in current}
             if prior.get("initialized"):
                 for k, body in current.items():
+                    if (
+                        kind == "notes"
+                        and k.startswith("u")
+                        and not prior.get("undated_initialized")
+                    ):
+                        continue
                     if k not in seen:
                         pending[k] = {"body": body, "until": now + 86400}
             seen.update(dict.fromkeys(current, now))
@@ -183,6 +202,65 @@ def advance(old: dict[str, Any], fresh: dict[str, dict[str, str]], now: int) -> 
             seen=seen,
             pending=pending,
             ready=kind in fresh,
+            undated_initialized=kind == "notes"
+            and bool(kind in fresh or prior.get("undated_initialized")),
             initialized=bool(prior.get("initialized") or kind in fresh),
         )
     return state
+
+
+FINALS = "/PeriodoVertinimas/MokinioVertinimai"
+AVERAGE = "/Pamoka/LaikotarpioVidurkiuPalyginimas"
+
+
+def period(html: str) -> str:
+    selected = BeautifulSoup(html, "html.parser").select_one(
+        "select[name=laikotarpis] option[selected]"
+    )
+    return clean(selected)[:60] if selected else ""
+
+
+def finals(html: str) -> str:
+    result = ["🎓 Підсумкові оцінки · " + period(html)]
+    for row in rows(
+        html, ["Предмет", "Оцінки", "Середній бал", "Виведена оцінка", "Скоригована оцінка"]
+    ):
+        cells = [clean(c) for c in row.find_all(["th", "td"], recursive=False)]
+        if len(cells) != 5 or not cells[0]:
+            raise ValueError
+        subject, _, mean, grade, corrected = cells
+        line = f"📚 {subject[:100]} · {grade[:24] or '—'}"
+        if corrected and corrected not in ("—", "-"):
+            line += f" → {corrected[:24]} (скориговано)"
+        if mean:
+            line += f" · сер. {mean[:15]}"
+        result.append(line)
+    return "\n".join(result)
+
+
+def average(html: str) -> str:
+    # The student menu and comparison table display names in opposite order.
+    candidates = BeautifulSoup(html, "html.parser").select(
+        "a.nav-link.dropdown-toggle span.clearfix.d-none.d-sm-inline-block"
+    )
+    menu = [item for item in candidates if len(clean(item).split()) >= 2]
+    if len(menu) != 1:
+        raise ValueError
+    name = sorted(clean(menu[0]).casefold().split())
+    if len(name) < 2:
+        raise ValueError
+    mine = []
+    highlighted = 0
+    for row in rows(html, ["", "Учень", "Оцінок", "Середній бал"]):
+        cells = row.find_all("td", recursive=False)
+        if len(cells) != 4:
+            raise ValueError
+        bold = cells[1].select_one("div.font-weight-bold") is not None
+        highlighted += int(bold)
+        if sorted(clean(cells[1]).casefold().split()) == name:
+            if not bold:
+                raise ValueError
+            mine.append(clean(cells[3]))
+    if highlighted != 1 or len(mine) != 1 or not re.fullmatch(r"\d{1,2}(?:[,.]\d{1,3})?", mine[0]):
+        raise ValueError
+    return f"📊 Мій середній бал · {period(html)} · {mine[0]}"

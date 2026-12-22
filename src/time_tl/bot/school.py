@@ -4,7 +4,7 @@ import os
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from time_tl.school.provider import KYIV
+from time_tl.school.provider import KYIV, homework_text
 from time_tl.school.store import DEFAULT_REMINDER, Store, revision, secret
 
 from .models import Button, View
@@ -127,7 +127,7 @@ def render(
                 else "⬜ Не виконано"
             )
             title = f"\n\n{icon} {n}. {item['subject'][:100]}\n{label}\n"
-            text = item["text"]
+            text = homework_text(item["text"])
             for pos in range(0, len(text), 1250):
                 block = title + text[pos : pos + 1250]
                 if len(section + block) > 1650:
@@ -180,6 +180,7 @@ def render(
             rows.append((Button("🔕 Вимкнути ДЗ після уроків та зміни", "school:off"),))
         else:
             rows.append((Button("🔔 Отримувати ДЗ після уроків та зміни", "school:on"),))
+    rows.append((Button("🎓 Підсумкові оцінки й середній бал", "school:grades"),))
     rows.append((Button("📅 Обрати дату", f"school:pick:{day:%Y%m%d}"),))
     rows.append(
         (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Налаштування", "school:settings"))
@@ -219,12 +220,15 @@ async def with_school_preview(view: View, uid: int, chat: Any, now: datetime) ->
         ]
         if not pending:
             return view
-        lines = [f"📚 Невиконані на завтра · {tomorrow:%d.%m} ({len(pending)})"]
-        for task in pending:
+        due = sum(not t["undated"] for t in pending)
+        extra_count = len(pending) - due
+        lines = [f"📚 Невиконані на завтра · {tomorrow:%d.%m} ({due})"]
+        for index, task in enumerate(sorted(pending, key=lambda t: t["undated"])):
+            if index == due:
+                lines.append(f"📌 Без строку виконання ({extra_count})")
             subject = _compact(task["subject"], 80)
-            body = _compact(task["text"], 3000)
-            label = " (без строку)" if task["undated"] else ""
-            lines.append(f"⬜ {subject}{label} — {body}")
+            body = _compact(homework_text(task["text"]), 3000)
+            lines.append(f"⬜ {subject} — {body}")
     except Exception:
         return view
     # Keep the existing manual task summary and the safety note intact.
@@ -238,7 +242,7 @@ async def with_school_preview(view: View, uid: int, chat: Any, now: datetime) ->
         sep = "\n\n📝 Додані вручну завдання"
     text = view.text
     for limit in (3000, 600, 240, 100, 48):
-        block = "\n".join([lines[0], *(_compact(line, limit) for line in lines[1:])])
+        block = "\n\n".join([lines[0], *(_compact(line, limit) for line in lines[1:])])
         candidate = head + "\n\n" + block + sep + tail
         if len(candidate.encode("utf-16-le")) <= 8192:
             text = candidate
@@ -250,7 +254,10 @@ async def with_school_preview(view: View, uid: int, chat: Any, now: datetime) ->
         candidate = head + "\n\n" + lines[0] + ("\n" + extra if extra else "") + sep + tail
         if len(candidate.encode("utf-16-le")) <= 8192:
             text = candidate
-    button = Button(f"📚 ДЗ на завтра · залишилося {len(pending)}", "school:view")
+    caption = f"📚 ДЗ на завтра · залишилося {due}"
+    if extra_count:
+        caption += f" · без строку {extra_count}"
+    button = Button(caption, "school:view")
     return View(text, ((button,), *view.rows), view.parse_mode)
 
 
@@ -298,6 +305,7 @@ def build_school_router() -> Any:
             "undo": (5,),
             "link": (2,),
             "settings": (2,),
+            "grades": (2, 3),
             "clock": (2,),
             "journalon": (2,),
             "journaloff": (2,),
@@ -312,6 +320,9 @@ def build_school_router() -> Any:
                 today = datetime.now(KYIV).date()
                 month = datetime.strptime(parts[2], "%Y%m%d").date() if len(parts) > 2 else today
                 view = picker(month, today)
+            elif action == "grades":
+                data = await asyncio.to_thread(store.read, uid)
+                view = grade_view(data, int(parts[2]) if len(parts) == 3 else 0, datetime.now(KYIV))
             elif action == "link":
                 code = await asyncio.to_thread(store.issue, uid)
                 await state.set_state(Pair.code)
@@ -356,7 +367,7 @@ def build_school_router() -> Any:
                     f"📊 Оцінки, Н та повідомлення вчителів · {journal_label}\n"
                     "Після ввімкнення перша перевірка запам’ятає наявні записи. "
                     "Нові записи надходитимуть окремо в цей чат.\n"
-                    "🏫 Моя школа · перевірка кожні 30 хвилин.\n"
+                    "🏫 Щоденник · кожні 30 хв. Похвали/Зауваження · щохвилини за активної сесії.\n"
                     "Позначки виконання залишаються у Time TL. Відповіді вчителям не надсилаються.",
                     (
                         (
@@ -449,3 +460,30 @@ async def forget(uid: int) -> None:
     path = os.getenv("SCHOOL_DB")
     if path:
         await asyncio.to_thread(Store(path, secret("SCHOOL_CACHE_KEY")).unlink, uid)
+
+
+def grade_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
+    back = ((Button("⚙️ Налаштування", "school:settings"),), HOME)
+    if not data or not data.get("journal_enabled"):
+        return View("Увімкніть оцінки й повідомлення в налаштуваннях «Моя школа».", back)
+    if data.get("error") or not 0 <= now.timestamp() - data["updated"] <= 2100:
+        return View("Чекаємо на оновлення щоденника.", back)
+    summary = data.get("summary", {})
+    lines = summary.get("finals", "🎓 Підсумкові оцінки поки недоступні").splitlines()
+    pages = max(1, (len(lines) - 1 + 9) // 10)
+    if index < 0 or index >= pages:
+        raise ValueError
+    text = "\n".join(
+        [
+            summary.get("average", "📊 Середній бал поки недоступний"),
+            "",
+            lines[0],
+            *lines[1 + index * 10 : 11 + index * 10],
+        ]
+    )
+    nav = tuple(
+        Button(label, f"school:grades:{i}")
+        for label, i in (("⬅️", index - 1), ("➡️", index + 1))
+        if 0 <= i < pages
+    )
+    return View(text, ((nav,) if nav else ()) + back)

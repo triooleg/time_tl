@@ -643,7 +643,140 @@ async def test_private_my_day_checklist(store, monkeypatch):
     assert await with_school_preview(original, 42, chat, NOW.replace(hour=15)) == original
     s.read(42, "done:" + revision(items[0]), "2026-12-23")
     assert await with_school_preview(original, 42, chat, NOW) == original
+    items[0].update(undated=True, text="&sect; 12")
+    s.finish(claim, data, None)
+    view = await with_school_preview(original, 42, chat, NOW)
+    assert "23.12 (0)" in view.text and "Без строку виконання (1)" in view.text
+    assert "§ 12" in view.text and "&sect;" not in view.text
     items[0]["text"] = "📗" * 3000
     s.finish(claim, data, None)
     view = await with_school_preview(original, 42, chat, NOW)
     assert len(view.text.encode("utf-16-le")) <= 8192 and "📗" in view.text
+
+
+def test_own_average_and_finals():
+    from time_tl.bot.school import grade_view
+    from time_tl.school.journal import average, finals
+
+    selector = '<select name="laikotarpis"><option selected>Грудень</option></select>'
+    mine = (
+        "<tr><td>2</td><td>"
+        '<div class="font-weight-bold">Учень Тест</div></td><td>4</td><td>9,25</td></tr>'
+    )
+    comparison = (
+        '<a class="nav-link dropdown-toggle">'
+        '<span class="clearfix d-none d-sm-inline-block">Тест Учень</span></a>'
+        + selector
+        + """<table><tr><th></th><th>Учень</th><th>Оцінок</th><th>Середній бал</th></tr>
+    <tr><td>1</td><td>Інший</td><td>5</td><td>11,00</td></tr>"""
+        + mine
+        + "</table>"
+    )
+    assert average(comparison) == "📊 Мій середній бал · Грудень · 9,25"
+    for wrong in ("", mine + mine, mine.replace("Учень Тест", "Інший Учень")):
+        with pytest.raises(ValueError):
+            average(comparison.replace(mine, wrong))
+    html = (
+        selector.replace("Грудень", "1 семестр")
+        + """<table><tr><th>Предмет</th><th>Оцінки</th>
+    <th>Середній бал</th><th>Виведена оцінка</th><th>Скоригована оцінка</th></tr>"""
+        + ("<tr><th>Мова</th><td></td><td>9</td><td>9</td><td>10</td></tr>" * 12)
+        + "</table>"
+    )
+    data = dict(
+        journal_enabled=True,
+        updated=NOW.timestamp(),
+        summary=dict(average=average(comparison), finals=finals(html)),
+    )
+    view = grade_view(data, 1, NOW)
+    assert "1 семестр" in view.text and "9,25" in view.text
+    assert view.text.count("9 → 10") == 2
+    assert "9,25" not in grade_view(dict(data, journal_enabled=False), 0, NOW).text
+
+
+def test_undated_notes_update_without_refreshing_homework(store):
+    from time_tl.school.journal import notes
+
+    s, key = store
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    s.finish(claim, dict(pupil=7, items=[]), None)
+    s.journal_notifications(42, True)
+    gen = claim["generation"]
+    assert s.update_notes(42, gen, {})
+    before = s.read(42)["updated"]
+    entry = notes("""<table><tr><th>Дата запису</th><th>Працівник</th>
+    <th>Дата уроку</th><th>Тип</th><th>Текст</th></tr>
+    <tr><td>22.12.2026 17:05</td><td>Вчитель</td><td>—</td>
+    <td>Похвала</td><td>Молодець!</td></tr></table>""")
+    from time_tl.school.journal import advance
+
+    legacy = {
+        "notes": {
+            "initialized": True,
+            "seen": {"dated": 10},
+            "pending": {"dated": {"until": 120, "body": "old"}},
+        }
+    }
+    upgraded = advance(legacy, {"notes": dict(entry, dated="old", new="new")}, 20)
+    assert set(upgraded["notes"]["pending"]) == {"dated", "new"}
+    assert len(entry) == 1
+    for _ in range(2):
+        assert s.update_notes(42, gen, entry)
+    assert len(s.read(42)["journal"]["notes"]["pending"]) == 1
+    assert s.read(42)["updated"] == before
+    assert not s.update_notes(42, "wrong", entry)
+    s.journal_notifications(42, False)
+    assert not s.update_notes(42, gen, entry)
+
+
+def test_section_sign_in_cached_tasks():
+    from time_tl.school.notices import append_tasks
+    from time_tl.school.provider import homework_text
+    from time_tl.school.store import revision
+
+    task = dict(text="&sect; 32, № 5", subject="Математика", submitted=False, undated=False)
+    before = revision(task)
+    lines: list[str] = []
+    append_tasks(lines, [task], [before])
+    assert "§ 32" in lines[0] and "Виконано" in lines[0]
+    assert revision(task) == before
+    assert homework_text("§ &#167; &amp;sect; &#xA7; &lt;") == "§ § § § &lt;"
+
+
+async def test_minute_poll_pauses_on_opt_out(store, monkeypatch):
+    import httpx
+
+    from time_tl.school import service
+    from time_tl.school.journal import NOTES
+    from time_tl.school.provider import ORIGIN
+
+    s, key = store
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    s.finish(claim, dict(pupil=7, items=[]), None)
+    s.journal_notifications(42, True)
+    s.update_notes(42, claim["generation"], {})
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(
+            200,
+            text="""<table><tr><th>Дата запису</th><th>Працівник</th>
+        <th>Дата уроку</th><th>Тип</th><th>Текст</th></tr>
+        <tr><td>22.12.2026 17:05</td><td>Вчитель</td><td></td>
+        <td>Похвала</td><td>Молодець!</td></tr></table>""",
+        )
+
+    async def tick(seconds):
+        assert seconds == 60
+        if len(calls) == 2:
+            assert len(s.read(42)["journal"]["notes"]["pending"]) == 1
+            s.journal_notifications(42, False)
+
+    monkeypatch.setattr(service.asyncio, "sleep", tick)
+    client = httpx.AsyncClient(base_url=ORIGIN, transport=httpx.MockTransport(respond))
+    await service.watch_notes(s, 42, claim["generation"], client)
+    assert calls == [NOTES, NOTES] and client.is_closed
+    assert "journal" not in s.read(42)
