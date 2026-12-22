@@ -110,7 +110,7 @@ class Store:
                 db.execute("UPDATE account SET due=? WHERE uid=?", (now + 1800, row["uid"]))
             return row
 
-    def read(self, uid: int, mark: str = "") -> dict[str, Any] | None:
+    def read(self, uid: int, mark: str = "", day: str | None = None) -> dict[str, Any] | None:
         with self.db() as db:
             row = db.execute("SELECT * FROM account WHERE uid=?", (uid,)).fetchone()
             if not row:
@@ -119,7 +119,8 @@ class Store:
             if mark:
                 action, token = mark.split(":")
                 if action not in ("done", "undo") or not any(
-                    revision(i) == token and not i["submitted"] for i in data["items"]
+                    i["day"] == day and revision(i) == token and not i["submitted"]
+                    for i in data["items"]
                 ):
                     raise ValueError
                 done = set(data["done"])

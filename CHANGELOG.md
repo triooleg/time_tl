@@ -6,6 +6,11 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post9 — candidate
+
+- Direct school login form access and a monthly homework picker. The selected
+  date stays fixed while paging, refreshing and marking work complete.
+
 ## 0.2.5.post8 — candidate
 
 - Optional «Моя школа» student connection, tomorrow's timetable and homework,

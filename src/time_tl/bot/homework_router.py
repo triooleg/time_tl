@@ -155,7 +155,15 @@ class HomeworkUx:
 
     @staticmethod
     def menu() -> View:
-        extra = ((Button("🏫 Моя школа · на завтра", "school:view"),),) if school.enabled() else ()
+        extra = (
+            (
+                (Button("🏫 Моя школа · на завтра", "school:view"),),
+                (Button("📅 Завдання на дату", "school:pick"),),
+                (Button("🔐 Підключити Мою школу", "school:link"),),
+            )
+            if school.enabled()
+            else ()
+        )
         return View(
             "📝 Домашні завдання\n\n"
             "Додавайте завдання вручну до предметів активного розкладу. "

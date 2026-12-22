@@ -1,6 +1,7 @@
 import asyncio
+import calendar
 import os
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from time_tl.school.provider import KYIV
@@ -20,15 +21,51 @@ def enabled() -> bool:
     )
 
 
-def render(data: dict[str, Any] | None, now: datetime, page: int = 0) -> View:
+MONTHS = (
+    "Січень Лютий Березень Квітень Травень Червень Липень Серпень Вересень Жовтень Листопад Грудень"
+).split()
+
+
+def picker(month: date, today: date) -> View:
+    first = month.replace(day=1)
+    rows: list[tuple[Button, ...]] = [
+        (Button("Сьогодні", f"school:day:{today:%Y%m%d}:0"), Button("Завтра", "school:view")),
+        tuple(Button(name, "school:noop") for name in "Пн Вт Ср Чт Пт Сб Нд".split()),
+    ]
+    for week in calendar.Calendar().monthdayscalendar(first.year, first.month):
+        rows.append(
+            tuple(
+                Button(str(n), f"school:day:{first:%Y%m}{n:02d}:0")
+                if n
+                else Button("·", "school:noop")
+                for n in week
+            )
+        )
+    arrows = []
+    for offset, label in ((-1, "◀️"), (32, "▶️")):
+        ordinal = first.toordinal() + offset
+        if 1 <= ordinal <= date.max.toordinal():
+            arrows.append(Button(label, f"school:pick:{date.fromordinal(ordinal):%Y%m}01"))
+    return View(
+        f"📅 {MONTHS[first.month - 1]} {first.year} · оберіть день",
+        tuple(rows + [tuple(arrows), BACK]),
+    )
+
+
+def render(
+    data: dict[str, Any] | None, now: datetime, page: int = 0, selected: date | None = None
+) -> View:
     if data is None:
         return View(
-            "🏫 Моя школа\nРозклад і завдання на завтра · перевірка кожні 30 хвилин.\n"
+            "🏫 Моя школа\nЗавдання за датою та розклад на завтра · перевірка кожні 30 хвилин.\n"
             "Не надсилайте пароль у чат.",
-            ((Button("🔗 Підключити", "school:link"),), BACK),
+            ((Button("🔐 Підключити · логін і пароль", "school:link"),), BACK),
         )
     tomorrow = now.astimezone(KYIV).date() + timedelta(days=1)
-    lines = [f"🏫 На завтра · {tomorrow:%d.%m.%Y}"]
+    day = selected or tomorrow
+    heading = "На завтра" if day == tomorrow else "Завдання"
+    lines = [f"🏫 {heading} · {day:%d.%m.%Y}"]
+    route = f"school:day:{day:%Y%m%d}"
     rows: list[tuple[Button, ...]] = []
     if data["error"] == "pupil":
         lines.append("⚠️ Учня не підтверджено. Синхронізацію зупинено. Перевірте акаунт.")
@@ -40,14 +77,17 @@ def render(data: dict[str, Any] | None, now: datetime, page: int = 0) -> View:
         lines.append("⚠️ Дані можуть бути застарілими. Перевірте щоденник.")
     if data["updated"]:
         lines.append(f"Оновлено {datetime.fromtimestamp(data['updated'], KYIV):%d.%m о %H:%M}")
-    if data.get("for") != tomorrow.isoformat():
-        lines.append("Дані на завтра ще не отримано.")
+    if not data.get("for") or (day == tomorrow and data["for"] != day.isoformat()):
+        lines.append("Дані на цю дату ще не отримано.")
+    elif not data.get("history") and day < date.fromisoformat(data["for"]) - timedelta(days=1):
+        lines.append("Історія ще не завантажена. Зачекайте наступної синхронізації.")
     else:
-        if not data["lessons"]:
+        lessons = data["lessons"] if day == tomorrow else []
+        if day == tomorrow and not lessons:
             lines.append("У розкладі немає уроків.")
-        order = {subject.casefold(): n for n, (_, subject) in enumerate(data["lessons"])}
+        order = {subject.casefold(): n for n, (_, subject) in enumerate(lessons)}
         items = sorted(
-            (x for x in data["items"] if x["day"] == data["for"]),
+            (x for x in data["items"] if x["day"] == day.isoformat()),
             key=lambda x: (x["undated"], order.get(x["subject"].casefold(), 999), x["id"]),
         )
 
@@ -57,13 +97,13 @@ def render(data: dict[str, Any] | None, now: datetime, page: int = 0) -> View:
         lines.append(f"✅ Виконано {sum(map(done, items))} з {len(items)}")
         pages: list[tuple[str, tuple[Button, ...]]] = []
         section = ""
-        for start, subject in data["lessons"]:
+        for start, subject in lessons:
             if len(section) > 850:
                 pages.append((section, ()))
                 section = ""
             section += f"\n{start} · {subject[:100]}"
         for n, item in enumerate(items, 1):
-            label = "Без строку · урок завтра" if item["undated"] else "Здати завтра"
+            label = f"Без строку · урок {day:%d.%m}" if item["undated"] else f"Здати до {day:%d.%m}"
             icon = "📨 Надано" if item["submitted"] else "✅" if done(item) else "⬜"
             title = f"\n\n{icon} {n}. {item['subject'][:100]}\n{label}\n"
             text = item["text"]
@@ -86,7 +126,7 @@ def render(data: dict[str, Any] | None, now: datetime, page: int = 0) -> View:
         if section or not pages:
             pages.append((section, ()))
         if not items:
-            lines.append("Завдань на завтра в щоденнику немає.")
+            lines.append("У завантаженому щоденнику на цю дату завдань не знайдено.")
         # Combine short entries on one screen without exceeding Telegram limits.
         screens: list[list[tuple[str, tuple[Button, ...]]]] = [[]]
         size = 0
@@ -101,15 +141,18 @@ def render(data: dict[str, Any] | None, now: datetime, page: int = 0) -> View:
             lines.append(block)
             if controls:
                 button = controls[0]
-                rows.append((Button(button.label, f"{button.callback_data}:{page}"),))
+                rows.append((Button(button.label, f"{button.callback_data}:{day:%Y%m%d}:{page}"),))
         nav = []
         if page:
-            nav.append(Button("◀️ Назад", f"school:view:{page - 1}"))
+            nav.append(Button("◀️ Назад", f"{route}:{page - 1}"))
         if page + 1 < len(screens):
-            nav.append(Button("Далі ▶️", f"school:view:{page + 1}"))
+            nav.append(Button("Далі ▶️", f"{route}:{page + 1}"))
         if nav:
             rows.append(tuple(nav))
-    rows.append((Button("🔄 Оновити", "school:view"), Button("⚙️ Підключення", "school:settings")))
+    rows.append((Button("📅 Обрати дату", f"school:pick:{day:%Y%m%d}"),))
+    rows.append(
+        (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Підключення", "school:settings"))
+    )
     return View("\n".join(lines), tuple(rows + [BACK]))
 
 
@@ -139,17 +182,39 @@ def build_school_router() -> Any:
         ):
             await call.answer("Відкрийте приватний чат з ботом.")
             return
+        if call.data == "school:noop":
+            await call.answer()
+            return
         await state.clear()
         parts = (call.data or "").split(":")
         action = parts[1]
+        sizes = {
+            "view": (2, 3),
+            "pick": (2, 3),
+            "day": (4,),
+            "done": (5,),
+            "undo": (5,),
+            "link": (2,),
+            "settings": (2,),
+            "ask": (2,),
+            "unlink": (2,),
+        }
+        if len(parts) not in sizes.get(action, ()):
+            await call.answer("Кнопка застаріла. Відкрийте завдання ще раз.")
+            return
         try:
-            if action == "link":
+            if action == "pick":
+                today = datetime.now(KYIV).date()
+                month = datetime.strptime(parts[2], "%Y%m%d").date() if len(parts) > 2 else today
+                view = picker(month, today)
+            elif action == "link":
                 code = await asyncio.to_thread(store.issue, uid)
                 await state.set_state(Pair.code)
                 view = View(
                     f"🔐 Відкрийте {origin}/school\nКод на 10 хвилин:\n{code}\n\n"
-                    "Введіть код, логін і пароль на сторінці. Сюди надішліть лише код "
+                    "На сторінці введіть код, логін і пароль. Сюди надішліть лише код "
                     "підтвердження зі сторінки. Не надсилайте пароль.\n"
+                    "Time TL зберігає зашифровані дані входу та завдання з історією. "
                     "Для зміни учня спершу відключіть попередній акаунт.",
                     (HOME,),
                 )
@@ -173,8 +238,13 @@ def build_school_router() -> Any:
                     await asyncio.to_thread(store.unlink, uid)
                 mark = ":".join(parts[1:3]) if action in {"done", "undo"} else ""
                 page = int(parts[-1]) if len(parts) > 2 else 0
-                data = await asyncio.to_thread(store.read, uid, mark)
-                view = render(data, datetime.now(KYIV), page)
+                selected = None
+                if action == "day" or mark:
+                    selected = datetime.strptime(parts[-2], "%Y%m%d").date()
+                data = await asyncio.to_thread(
+                    store.read, uid, mark, selected.isoformat() if selected else None
+                )
+                view = render(data, datetime.now(KYIV), page, selected)
         except Exception:
             view = View("Не вдалося оновити список. Відкрийте його ще раз.", (HOME, BACK))
         try:

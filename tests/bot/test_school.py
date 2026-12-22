@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from cryptography.fernet import Fernet
 
 from time_tl.bot.homework_router import HomeworkUx, build_homework_router
-from time_tl.bot.school import render
+from time_tl.bot.school import picker, render
 from time_tl.school import service
 from time_tl.school.provider import GRID, KYIV, WEEK, fetch, homework, schedule
 from time_tl.school.store import Store, revision
@@ -61,6 +61,8 @@ async def test_grid(broken):
         if req.url.path == GRID:
             skip = int(req.url.params["$skip"])
             data = [row(i + 1) for i in range(30)] if not skip else [row(1 if broken else 31)]
+            if not skip:
+                data[0]["AtliktiIki"] = "2026-11-01T00:00:00+02:00"
             return httpx.Response(200, json={"@odata.count": 31, "value": data})
         assert req.url.path == WEEK and req.url.params["data"] == "23.12.2026"
         return httpx.Response(200, text=TABLE)
@@ -70,7 +72,9 @@ async def test_grid(broken):
         with pytest.raises(ValueError):
             await result
     else:
-        assert len((await result)["items"]) == 31
+        snapshot = await result
+        assert len(snapshot["items"]) == 31
+        assert snapshot["history"] and snapshot["items"][0]["day"] == "2026-11-01"
 
 
 @pytest.fixture
@@ -114,7 +118,7 @@ async def test_pairing_and_sync(store, monkeypatch):
     await service.sync_one(s, key, claim)
     token = revision(result["items"][0])
     for _ in range(2):
-        assert s.read(42, "done:" + token)["done"] == [token]
+        assert s.read(42, "done:" + token, "2026-12-23")["done"] == [token]
     s.finish(claim, result, None)
     assert s.read(42)["done"] == [token]
     monkeypatch.setattr(service, "fetch", AsyncMock(side_effect=TimeoutError))
@@ -124,7 +128,7 @@ async def test_pairing_and_sync(store, monkeypatch):
     s.finish(claim, result, None)
     assert not s.read(42)["done"]
     with pytest.raises(ValueError):
-        s.read(42, "done:" + token)
+        s.read(42, "done:" + token, "2026-12-23")
     assert b"fixture-secret" not in await asyncio.to_thread(Path(s.path).read_bytes)
     s.unlink(42)
     s.finish(claim, result, None)
@@ -199,7 +203,7 @@ async def test_reconnect_and_delete(store, monkeypatch):
     snapshot = {"items": [homework(row())], "pupil": 7}
     s.finish(first, snapshot, None)
     token = revision(snapshot["items"][0])
-    s.read(1, "done:" + token)
+    s.read(1, "done:" + token, "2026-12-23")
     second = pair()
     s.finish(second, None, "login")
     assert s.read(1)["done"] == [token] and s.read(1)["error"] == "reconnect"
@@ -270,3 +274,66 @@ async def test_ingress(store, monkeypatch):
         assert res.status_code == 200 and "fake" not in res.text
         db.confirm(42, res.text.split("<code>")[1].split("<")[0])
         assert db.claim()["uid"] == 42
+
+
+def test_school_calendar():
+    leap = picker(date(2028, 2, 1), DAY)
+    assert "Лютий 2028" in leap.text
+    assert "school:day:20280229:0" in str(leap.rows)
+    assert "school:day:20280230" not in str(leap.rows)
+    assert "school:pick:20270101" in str(picker(DAY, DAY).rows)
+    assert "school:pick:20261201" in str(picker(date(2027, 1, 1), DAY).rows)
+
+
+def test_school_dates():
+    old = date(2026, 12, 21)
+    data = dict(items=[], done=[], updated=NOW.timestamp(), error=None, lessons=[["8:00", "Other"]])
+    assert "ще не отримано" in render(data, NOW, selected=old).text
+    data["for"] = "2026-12-23"
+    assert "Історія ще не завантажена" in render(data, NOW, selected=old).text
+    data["history"] = True
+    assert "не знайдено" in render(data, NOW, selected=old).text
+    data["items"] = [homework(row()), dict(homework(row(2)), day=old.isoformat(), text="a" * 2300)]
+    first = render(data, NOW, selected=old)
+    assert "school:day:20261221:1" in str(first.rows)
+    last = render(data, NOW, 1, old)
+    assert "Other" not in last.text and "Приклад" not in last.text
+    assert "21.12.2026" in last.text and ":20261221:1" in str(last.rows)
+    assert all(len(b.callback_data.encode()) <= 64 for r in last.rows for b in r)
+
+
+async def test_school_day_callbacks(store):
+    s, key = store
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    task = dict(homework(row()), day="2020-01-08")
+    s.finish(
+        s.claim(),
+        {"pupil": 7, "items": [task], "for": "2020-01-09", "history": True, "lessons": []},
+        None,
+    )
+    ux = HomeworkUx(AsyncMock())
+    assert "school:link" in str(ux.menu().rows) and "school:pick" in str(ux.menu().rows)
+    dp = Dispatcher()
+    dp.include_router(build_homework_router(ux))
+    bot = Bot("123456:fixture")
+    bot.session.make_request = AsyncMock(return_value=True)
+    user = User(id=42, is_bot=False, first_name="fixture")
+    msg = Message(message_id=1, date=NOW, chat=Chat(id=42, type="private"))
+
+    async def click(payload):
+        cb = CallbackQuery(id="x", from_user=user, chat_instance="x", data=payload, message=msg)
+        await dp.feed_update(bot, Update(update_id=1, callback_query=cb))
+        return bot.session.make_request.await_args_list[-2].args[1]
+
+    calendar = await click("school:pick:20200101")
+    assert "Січень 2020" in calendar.text
+    screen = await click("school:day:20200108:0")
+    assert "Приклад 2" in screen.text
+    payload = screen.reply_markup.inline_keyboard[0][0].callback_data
+    for invalid in ("20200109:", "", "extra:20200108:"):
+        await click(payload.replace("20200108:", invalid))
+        assert s.read(42)["done"] == []
+    marked = await click(payload)
+    assert "08.01.2020" in marked.text and "Виконано 1 з 1" in marked.text
+    undone = await click(marked.reply_markup.inline_keyboard[0][0].callback_data)
+    assert "Виконано 0 з 1" in undone.text

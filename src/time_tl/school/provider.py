@@ -139,5 +139,6 @@ async def fetch(
             "pupil": pupil,
             "for": tomorrow.isoformat(),
             "lessons": lessons,
-            "items": [x for x in tasks.values() if x["day"] >= today.isoformat()],
+            "items": list(tasks.values()),
+            "history": True,
         }
