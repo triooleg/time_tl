@@ -19,20 +19,21 @@ AREA = MapArea("dnipropetrovska-oblast", "UA12000000000090473", "Область"
 GROUPS = frozenset({(PowerProvider.DTEK, "1.1")})
 
 
-def test_filter_retains_only_exact_operator_group_not_air_region_or_names():
+def test_all_dtek_lines_without_subscriptions_do_not_include_other_suppliers():
     first = region(area=AREA, supplier="dnipropetrovska_oblast_oblenergo")
     wire = first.to_wire()
-    wire["rows"].append({**wire["rows"][0], "queue": "6.1"})
+    for line in ("6.1", "13.1", "17.1", "18.1"):
+        wire["rows"].append({**wire["rows"][0], "queue": line})
     wire["rows"].append({**wire["rows"][0], "initiator": "dnipropetrovska_oblast_cek"})
     snapshot = RegionMap.from_wire(wire)
-    filtered = retain_demanded_groups(snapshot, GROUPS)
-    assert len(filtered.rows) == 1
-    assert filtered.rows[0]["initiator"] == "dnipropetrovska_oblast_oblenergo"
-    assert filtered.rows[0]["queue"] == "1.1"
+    for groups in (frozenset(), GROUPS):
+        filtered = retain_demanded_groups(snapshot, groups)
+        assert {row["queue"] for row in filtered.rows} == {"1.1", "6.1", "13.1", "17.1", "18.1"}
+        assert {row["initiator"] for row in filtered.rows} == {"dnipropetrovska_oblast_oblenergo"}
+        assert demanded_areas(groups) == {AREA.slug}
     assert not retain_demanded_groups(
         replace(snapshot, area=MapArea("other-oblast", "UA32000000000030281", "Область")), GROUPS
     ).rows
-    assert demanded_areas(GROUPS) == {AREA.slug}
 
 
 @pytest.mark.asyncio
@@ -41,7 +42,7 @@ async def test_notifications_retain_full_operator_without_expanding_area_demand(
     row = SimpleNamespace(
         key=preference_key(str(actor)),
         value={
-            "version": 2, "provider": PowerProvider.DTEK.value, "group": "1.1",
+            "version": 2, "provider": PowerProvider.CEK.value, "group": "1.1",
             "revision": 1, "enabled": True, "outage_enabled": True,
             "restoration_enabled": True, "outage_lead": 10, "restoration_lead": 10,
         },
@@ -54,24 +55,27 @@ async def test_notifications_retain_full_operator_without_expanding_area_demand(
         ]))
         demand = await locked_power_groups(session)
         expected = OPERATOR_GROUPS if enabled else ("1.1",)
-        assert demand == {(PowerProvider.DTEK, group) for group in expected}
+        assert demand == {(PowerProvider.CEK, group) for group in expected}
         assert demanded_areas(demand) == {AREA.slug}
 
 
 @pytest.mark.asyncio
-async def test_zero_demand_prunes_cache_and_makes_zero_source_calls():
+async def test_zero_demand_fetches_only_dtek_region():
     worker, repo, credentials, api, clients, _ = setup_worker()
     worker._coverage = SimpleNamespace(
         snapshot=AsyncMock(return_value=SimpleNamespace(power_group_keys=frozenset()))
     )
     repo.prune_unused_groups = AsyncMock()
-    assert not await worker.run_once()
+    api.overview.return_value = (AREA, MapArea("other-oblast", "UA32000000000030281", "Other"))
+    api.region.side_effect = [region(area=AREA, supplier="dnipropetrovska_oblast_oblenergo")]
+    assert await worker.run_once()
     repo.prune_unused_groups.assert_awaited_once_with(
         NOW, recent_maps={}, credential_revision=None
     )
-    credentials.load.assert_not_awaited()
-    api.overview.assert_not_awaited()
-    assert not clients
+    credentials.load.assert_awaited_once()
+    api.overview.assert_awaited_once()
+    api.region.assert_awaited_once_with(AREA)
+    await clients[0]["before_request"]()
 
 
 @pytest.mark.asyncio
@@ -118,7 +122,7 @@ async def test_switch_reuses_latest_region_fetch_without_another_api_call():
     credentials.load.assert_awaited_once()
 
 
-@pytest.mark.parametrize("reason", ["empty_demand", "credential_changed", "expired", "future"])
+@pytest.mark.parametrize("reason", ["unrelated_area", "credential_changed", "expired", "future"])
 async def test_reprojection_buffer_is_discarded_when_no_longer_eligible(reason):
     worker, repo, credentials, api, _, _ = setup_worker(begin=None)
     worker._coverage = SimpleNamespace(
@@ -127,7 +131,9 @@ async def test_reprojection_buffer_is_discarded_when_no_longer_eligible(reason):
     repo.prune_unused_groups = AsyncMock()
     worker._recent_maps = {AREA.slug: region(area=AREA)}
     worker._recent_revision = 1
-    if reason == "empty_demand":
+    if reason == "unrelated_area":
+        other = MapArea("other-oblast", "UA32000000000030281", "Other")
+        worker._recent_maps = {other.slug: region(area=other)}
         worker._coverage.snapshot.return_value.power_group_keys = frozenset()
     elif reason == "credential_changed":
         credentials.status.return_value.revision = 2
@@ -141,7 +147,7 @@ async def test_reprojection_buffer_is_discarded_when_no_longer_eligible(reason):
 
 
 @pytest.mark.asyncio
-async def test_final_before_request_fence_revokes_http_after_demand_disappears():
+async def test_final_before_request_fence_keeps_public_fetch_after_demand_disappears():
     worker, repo, _, api, clients, _ = setup_worker()
     demand = SimpleNamespace(power_group_keys=GROUPS)
     worker._coverage = SimpleNamespace(snapshot=AsyncMock(return_value=demand))
@@ -151,9 +157,10 @@ async def test_final_before_request_fence_revokes_http_after_demand_disappears()
         # Simulate last subscriber disappearing during quota/spacing wait.
         worker._coverage.snapshot.return_value = SimpleNamespace(power_group_keys=frozenset())
         await clients[0]["before_request"]()
-        pytest.fail("source HTTP must not run after this fence")
+        return (AREA,)
 
     api.overview.side_effect = overview
-    assert not await worker.run_once()
-    api.region.assert_not_awaited()
-    repo.finish_cycle.assert_not_awaited()
+    api.region.side_effect = [region(area=AREA, supplier="dnipropetrovska_oblast_oblenergo")]
+    assert await worker.run_once()
+    api.region.assert_awaited_once_with(AREA)
+    repo.finish_cycle.assert_awaited_once()

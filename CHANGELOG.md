@@ -6,6 +6,11 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post15
+
+- Refresh and retain every published DTEK Dnipro schedule every five minutes, even without subscribers. Keep other operators scoped to demand.
+- Guide DTEK users through address lookup only. When the directory has no confirmed line, keep the street for another attempt and leave the current subscription unchanged.
+
 ## 0.2.5.post14
 
 - Use the active alerts.in.ua territory catalogue for both power address lookup paths. Preserve the confirmed alert region.

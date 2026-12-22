@@ -149,7 +149,7 @@ async def test_special_city_uses_exact_seed_issued_settlement_without_search_ste
     assert ux._drafts[1].settlement.katottg == seed.katottg
 
 
-async def test_unseeded_or_unavailable_directory_has_explicit_manual_fallback():
+async def test_unseeded_or_unavailable_directory_offers_retry_and_provider_selection():
     directory, port = Directory(None), FakePowerPort()
     ux = PowerAddressUx(directory, port, clock=lambda: NOW)
     view = await ux.start(1)
@@ -158,7 +158,9 @@ async def test_unseeded_or_unavailable_directory_has_explicit_manual_fallback():
     directory.location, directory.empty = SEED, True
     await ux.start(1)
     missing = await ux.search(1, ux.handle(1), "Тест")
-    assert "Групу не визначено" in missing.text and "pw:setup" in callbacks(missing)
+    assert "за адресою" in missing.text and "pw:setup" in callbacks(missing)
+    assert "pa:start" in callbacks(missing)
+    assert "вручну" not in repr(missing)
     assert not ux._drafts and not port.saved
 
 
@@ -588,7 +590,7 @@ async def test_binding_supported_only_for_confirmed_address_assignment():
     port.save.assert_not_awaited()
     handle = ux.handle(1)
     result = await ux.confirm(1, handle)
-    assert "Група за адресою: 18.1" in result.text
+    assert "Черга за адресою: 18.1" in result.text
     assert port.save.await_args.args == (1, PowerProvider.DTEK, "18.1")
     assert port.save.await_args.kwargs["address_verified"] is True
     with pytest.raises(PowerAddressExpired):
@@ -659,3 +661,51 @@ async def test_house_by_number_skips_pagination_and_validates_before_lookup(
     assert not port.saved
     await ux.confirm(1, ux.handle(1))
     assert port.subscriptions[1].group_id == "3.2"
+
+
+async def test_multiple_dtek_lines_require_explicit_choice_without_manual_group():
+    port, directory = FakePowerPort(), Directory()
+    port.supports_address_binding = True
+    directory.assignments = AsyncMock(return_value=tuple(
+        AssignmentChoice(
+            f"line-{index}", PowerProvider.DTEK, group, f"ДТЕК · Лінія {index+1} · {group}", True
+        )
+        for index, group in enumerate(("17.1", "13.1"))
+    ))
+    ux = PowerAddressUx(directory, port, clock=lambda: NOW.replace(month=12))
+    choices, confirmation = (await preview(ux))[-2:]
+    assert "кілька ліній" in choices.text
+    assert [r[0].label for r in choices.rows[:2]] == [
+        "ДТЕК · Лінія 1 · черга 17.1", "ДТЕК · Лінія 2 · черга 13.1"
+    ]
+    assert "pw:setup" not in callbacks(choices)
+    assert "Лінія 1 · черга 17.1" in confirmation.text and not port.saved
+
+
+async def test_no_lines_retries_house_on_same_street_without_saving_or_echoing_address():
+    directory, port = Directory(), FakePowerPort()
+    directory.house_by_number = AsyncMock(
+        side_effect=lambda st, n, b: HouseChoice("synthetic", n, b, "Тест", st)
+    )
+    directory.assignments = AsyncMock(side_effect=[
+        (), (AssignmentChoice("line", PowerProvider.DTEK, "17.1", "ДТЕК", True),)
+    ])
+    ux = PowerAddressUx(directory, port, clock=lambda: NOW.replace(month=12))
+    await ux.start(1)
+    await ux.search(1, ux.handle(1), "Тест")
+    await ux.pick(1, ux.handle(1), 0)
+    await ux.search(1, ux.handle(1), "Синтетична")
+    await ux.pick(1, ux.handle(1), 0)
+    await ux.search(1, ux.handle(1), "999")
+    previous = ux.handle(1)
+    retry = await ux.pick(1, previous, 0)
+    assert "жодної лінії" in retry.text and "pw:setup" not in callbacks(retry)
+    assert PRIVATE_STREET not in retry.text and "999" not in retry.text
+    assert ux.expects_text(1, ux.handle(1)) and ux._drafts[1].house is None
+    with pytest.raises(PowerAddressExpired):
+        await ux.pick(1, previous, 0)
+    await ux.search(1, ux.handle(1), "999, 2")
+    lines = await ux.pick(1, ux.handle(1), 0)
+    assert "17.1" in lines.rows[0][0].label and not port.saved
+    first, second = directory.house_by_number.await_args_list
+    assert first.args[0] is second.args[0]

@@ -41,15 +41,12 @@ class PowerMapWorker:
 
     async def run_once(self) -> bool:
         groups = None
-        status = None
+        stamp = self._clock()
+        status = await self._credentials.status(stamp)
         if self._coverage is not None:
-            stamp = self._clock()
             groups = (await self._coverage.snapshot(stamp)).power_group_keys
-            if groups:
-                status = await self._credentials.status(stamp)
             if (
-                status is None
-                or not status.configured
+                not status.configured
                 or status.check_status is not EnergyApiCheckStatus.VALID
                 or status.revision != self._recent_revision
             ):
@@ -68,10 +65,6 @@ class PowerMapWorker:
                 recent_maps=self._recent_maps,
                 credential_revision=self._recent_revision,
             )
-            if not groups:
-                return False  # No API, credential load or cycle for an empty demand set.
-        if status is None:
-            status = await self._credentials.status(self._clock())
         if not status.configured or status.check_status is not EnergyApiCheckStatus.VALID:
             return False
         if not await self._lease.renew():
@@ -85,7 +78,7 @@ class PowerMapWorker:
         async def fence() -> None:
             if self._coverage is not None:
                 current_groups = (await self._coverage.snapshot(self._clock())).power_group_keys
-                if not current_groups or (
+                if (
                     requested_area is not None
                     and requested_area not in demanded_areas(current_groups)
                 ):

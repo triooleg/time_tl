@@ -1006,8 +1006,8 @@ async def test_verified_address_settings_do_not_authorize_manual_rebinding():
         assert "pa:start" in callbacks(view)
         assert not any(data.startswith(("pw:save:", "pw:group:")) for data in callbacks(view))
     port.subscriptions[1] = replace(old, group_id="18.1", address_verified=True)
-    assert "Група за адресою: 18.1" in (await ux.home(1)).text
-    assert "група за адресою 18.1" in (await ux.settings(1)).text
+    assert "Черга за адресою: 18.1" in (await ux.home(1)).text
+    assert "черга за адресою 18.1" in (await ux.settings(1)).text
     handle = ux._drafts[1].handle
     assert "pa:start" in callbacks(ux.group(1, handle, "2.1"))
     with pytest.raises(ValueError):

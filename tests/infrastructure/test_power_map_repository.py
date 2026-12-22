@@ -93,16 +93,48 @@ async def test_concurrent_collectors_only_one_cycle():
     assert sum(value is not None for value in results) == 1
 
 
+async def test_unsubscribed_dtek_region_retains_every_line_across_prune_and_five_minute_refresh(
+    monkeypatch,
+):
+    area = MapArea("dnipropetrovska-oblast", "UA12000000000090473", "Dnipro")
+    supplier = "dnipropetrovska_oblast_oblenergo"
+
+    async def list_rows_without_subscribers(session, query):
+        rows = []
+        if query.column_descriptions[0]["entity"] is RuntimeSetting:
+            rows = [row for k, row in session.store.rows.items() if k.startswith(REGION_PREFIX)]
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    monkeypatch.setattr(MemorySession, "execute", list_rows_without_subscribers, raising=False)
+    store = MemoryFactory()
+    expected = {f"{number}.1" for number in range(1, 19)}
+    for i in (0, 1):
+        at = NOW + timedelta(seconds=300 * i)
+        repo = MemoryMaps(store, dynamic_coverage=True)
+        wire = region(area=area, at=at, outage=i, supplier=supplier).to_wire()
+        sample = wire["rows"][0]
+        wire["rows"] = [{**sample, "queue": key} for key in sorted(expected)]
+        wire["rows"].append({**sample, "initiator": "dnipropetrovska_oblast_cek"})
+        assert await finish(repo, areas=(area,), maps={area.slug: RegionMap.from_wire(wire)}, at=at)
+        now = at + timedelta(seconds=299)
+        assert await repo.begin_cycle(now, 1) is None
+        await repo.prune_unused_groups(now)
+        view = await repo.read_region(area.slug, now)
+        assert view.data.fetched_at == at
+        assert {r["queue"] for r in view.data.rows} == expected
+        assert all(r["initiator"] == supplier and r["today"][0] == i for r in view.data.rows)
+
+
 @pytest.mark.parametrize("failure", [None, "revoked", "stale", "failed_fetch"])
 async def test_switch_reprojects_current_group_from_same_successful_fetch(monkeypatch, failure):
     area = MapArea("dnipropetrovska-oblast", "UA12000000000090473", "Dnipro")
-    wire = region(area=area, supplier="dnipropetrovska_oblast_oblenergo").to_wire()
+    wire = region(area=area, supplier="dnipropetrovska_oblast_cek").to_wire()
     wire["rows"].append({**wire["rows"][0], "queue": "6.1"})
     full = RegionMap.from_wire(wire)
     selected = "1.1"
 
     async def groups(_):
-        return frozenset({(PowerProvider.DTEK, selected)})
+        return frozenset({(PowerProvider.CEK, selected)})
 
     async def regions(session, _):
         rows = [row for key, row in session.store.rows.items() if key.startswith(REGION_PREFIX)]

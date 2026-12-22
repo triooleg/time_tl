@@ -229,7 +229,7 @@ class PowerUx:
             return (
                 View(
                     manual.text,
-                    ((Button("🏠 Знайти групу за адресою", "pa:start"),),) + manual.rows,
+                    ((Button("🏠 Знайти графік за адресою", "pa:start"),),) + manual.rows,
                 )
                 if self.address_lookup_enabled
                 else manual
@@ -241,7 +241,7 @@ class PowerUx:
                 notice,
                 rows=((Button("⚙️ Змінити оператора", "pw:setup"),),) + notice.rows,
             )
-        group_label = "Група за адресою" if self._verified(current) else "Група"
+        group_label = "Черга за адресою" if self._verified(current) else "Група"
         today = local_day.isoformat()
         tomorrow = (local_day + timedelta(days=1)).isoformat()
         return View(
@@ -268,9 +268,9 @@ class PowerUx:
                     if self.notifications_available
                     else ()
                 ),
-                (Button("⚙️ Змінити оператора / групу", "pw:setup"),),
+                (Button("⚙️ Змінити оператора", "pw:setup"),),
                 *(
-                    ((Button("🏠 Знайти групу за адресою", "pa:start"),),)
+                    ((Button("🏠 Знайти графік за адресою", "pa:start"),),)
                     if self.address_lookup_enabled
                     else ()
                 ),
@@ -281,12 +281,11 @@ class PowerUx:
     def providers(self) -> View:
         return View(
             "⚡ Оберіть оператора електромережі.\n"
-            "Оберіть відомі вам оператор і групу або знайдіть групу за адресою. "
+            "Для ДТЕК Дніпровські електромережі графік доступний лише за адресою будинку.\n"
             "Територія повітряних тривог при цьому не зміниться.\n\n"
-            "Доступність графіка перевіряється окремо; "
-            "збереження групи не означає, що актуальний графік уже опубліковано."
+            "Графік з’явиться, коли оператор його опублікує."
             + (
-                "\n\nПоки доступні лише перевірені групи ДТЕК і ЦЕК "
+                "\n\nПоки доступні лише ДТЕК і ЦЕК "
                 "Дніпропетровської області. Інші регіони ще не підключені до цього меню."
                 if self.supported_providers == (PowerProvider.DTEK, PowerProvider.CEK)
                 else ""
@@ -429,12 +428,12 @@ class PowerUx:
         value = self._draft(actor, handle)
         if self.address_schedule_required(value.provider) and not value.address_verified:
             return self._address_prompt(value.provider)
-        group = f"група за адресою {value.group}" if value.address_verified else value.group
+        group = f"черга за адресою {value.group}" if value.address_verified else value.group
         if not self.notifications_available:
             return View(
                 "⚡ Підтвердіть налаштування графіка\n\n"
-                f"{value.provider.label} · група {value.group}\n\n"
-                "Показуватимемо графік для обраної групи. "
+                f"{value.provider.label} · {group}\n\n"
+                ""
                 "Автоматичні сповіщення про електроенергію ще не підключені. "
                 "Налаштування повітряних тривог і уроків не зміняться. "
                 "Графік не підтверджує фактичну наявність світла.",
@@ -587,7 +586,7 @@ class PowerUx:
         )
         if value.error_code == "MAP_ADDRESS_SCHEDULE_REQUIRED":
             return self._address_prompt(value.provider)
-        group_label = "група за адресою" if requires_address_schedule(
+        group_label = "черга за адресою" if requires_address_schedule(
             value.provider, selected
         ) else "група"
         lines = [
@@ -600,7 +599,9 @@ class PowerUx:
                           and schedule.publication_status is PowerPublicationStatus.REFERENCE_ONLY)
         if schedule is None and value.error_code == "MAP_GROUP_PENDING":
             lines.append(
-                "⏳ Графік для цієї групи ще завантажується. Спробуйте оновити трохи пізніше."
+                "⏳ Графік для вашого будинку ще завантажується. Оновіть за кілька хвилин."
+                if requires_address_schedule(value.provider, selected)
+                else "⏳ Графік для цієї групи ще завантажується. Спробуйте оновити трохи пізніше."
             )
         elif status is not SourceStatus.FRESH or schedule is None:
             lines.append("⚠️ Актуальний графік поки недоступний.")
@@ -706,9 +707,9 @@ class PowerUx:
         ):
             return View(
                 f"⚡ {provider.label}\n\n"
-                "Знайдіть свою групу за адресою. Оберіть населений пункт, вулицю й будинок. "
-                "Збережемо лише оператора та групу.",
-                ((Button("🏠 Знайти групу за адресою", "pa:start"),),) + HOME,
+                "Графік доступний лише за адресою будинку.\nОберіть населений пункт, "
+                "вулицю й будинок. Адресу не зберігаємо.",
+                ((Button("🏠 Знайти графік за адресою", "pa:start"),),) + HOME,
             )
         return self._address_schedule_notice(provider)
 

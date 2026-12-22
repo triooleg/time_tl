@@ -8,9 +8,13 @@ from time_tl.infrastructure.power_outages.alerts_energy_api_normalizer import KN
 
 PowerGroups = frozenset[tuple[PowerProvider, str]]
 
+# One public regional fetch covers every DTEK line, including addresses that
+# have never been searched. This cache policy confers no delivery permission.
+_DTEK_AREA, _DTEK_SUPPLIER = KNOWN_BINDINGS[PowerProvider.DTEK]
+
 
 def demanded_areas(groups: PowerGroups) -> frozenset[str]:
-    return frozenset(
+    return frozenset({_DTEK_AREA}).union(
         KNOWN_BINDINGS[provider][0] for provider, _ in groups if provider in KNOWN_BINDINGS
     )
 
@@ -22,5 +26,9 @@ def retain_demanded_groups(snapshot: RegionMap, groups: PowerGroups) -> RegionMa
         if provider in KNOWN_BINDINGS and KNOWN_BINDINGS[provider][0] == snapshot.area.slug
     }
     wire = snapshot.to_wire()
-    wire["rows"] = [row for row in wire["rows"] if (row["initiator"], row["queue"]) in identities]
+    wire["rows"] = [
+        row for row in wire["rows"]
+        if (snapshot.area.slug == _DTEK_AREA and row["initiator"] == _DTEK_SUPPLIER)
+        or (row["initiator"], row["queue"]) in identities
+    ]
     return RegionMap.from_wire(wire)

@@ -29,8 +29,8 @@ from time_tl.domain.power_outages.models import (
 from .models import Button, View
 from .power_service import KYIV, PowerPort, PowerUx
 
-MANUAL = (
-    (Button("⚙️ Обрати оператора / групу вручну", "pw:setup"),),
+PROVIDERS = (
+    (Button("⚙️ Обрати оператора", "pw:setup"),),
     (Button("⬅️ Електроенергія", "menu:power"),),
 )
 
@@ -53,6 +53,15 @@ class PowerAddressPort(Protocol):
     ) -> tuple[AssignmentChoice, ...]: ...
 
 
+def _assignment_label(item: AssignmentChoice) -> str:
+    if item.provider is PowerProvider.DTEK:
+        prefix = item.label.removesuffix(f" · {item.group_id}")
+        if re.fullmatch(r"ДТЕК · Лінія [1-9][0-9]?", prefix):
+            return f"{prefix} · черга {item.group_id}"
+        return f"ДТЕК · черга {item.group_id}"
+    return f"{item.provider.label} · {item.group_id}"
+
+
 class PowerAddressExpired(ValueError):
     def __init__(self) -> None:
         super().__init__("power_address_selection_expired")
@@ -60,9 +69,10 @@ class PowerAddressExpired(ValueError):
 
 def unavailable_address() -> View:
     return View(
-        "⚠️ Адресний довідник недоступний або вибір застарів. "
-        "Групу не визначено. Можна почати знову або обрати її вручну.",
-        ((Button("Спробувати знову", "pa:start"),),) + MANUAL,
+        "⚠️ Не вдалося знайти графік за адресою.\n"
+        "Перевірте адресу та повторіть пошук. "
+        "Для ДТЕК Дніпровські електромережі потрібна адреса будинку.",
+        ((Button("Спробувати знову", "pa:start"),),) + PROVIDERS,
     )
 
 
@@ -161,14 +171,14 @@ class PowerAddressUx:
             raise PowerAddressExpired
         return View(
             text + "\n\nАдресні дані потрібні лише для пошуку. "
-            "До профілю зберігаються тільки оператор і група.",
+            "Адресу в профілі не зберігаємо.",
             self._controls(draft),
         )
 
     @staticmethod
     def _controls(draft: _AddressDraft) -> tuple[tuple[Button, ...], ...]:
         return (
-            (Button("⬅️ Почати адресу заново", f"pa:back:{draft.handle}"),),
+            (Button("⬅️ Почати пошук заново", f"pa:back:{draft.handle}"),),
             (Button("Скасувати", "pa:cancel"),),
         )
 
@@ -203,7 +213,7 @@ class PowerAddressUx:
             return View(
                 "📍 Спочатку підтвердьте свою територію в налаштуваннях. "
                 "Адреса електропостачання не змінює територію повітряних тривог.",
-                ((Button("📍 Моя територія", "menu:region"),),) + MANUAL,
+                ((Button("📍 Моя територія", "menu:region"),),) + PROVIDERS,
             )
         subscription = await self.subscriptions.subscription(actor)
         if self._starts.get(actor) != (ticket, deadline) or deadline <= aware(self.clock()):
@@ -235,7 +245,7 @@ class PowerAddressUx:
         )
 
     def _choices(
-        self, actor: int, draft: _AddressDraft, stage: str, choices: tuple[Choice, ...], title: str
+        self, actor: int, draft: _AddressDraft, stage: str, choices: tuple[Choice, ...]
     ) -> View:
         if type(choices) is not tuple or not 1 <= len(choices) <= 256:
             self.abandon(actor)
@@ -253,7 +263,11 @@ class PowerAddressUx:
                 if callable(getattr(self.directory, "house_by_number", None))
                 else "Оберіть будинок і корпус із довідника:"
             ),
-            "assignment_pick": "Оберіть оператора та групу, знайдені для адреси:",
+            "assignment_pick": (
+                "Для будинку знайдено кілька ліній. Оберіть свою. "
+                "Якщо не знаєте, уточніть в оператора."
+                if len(current.choices) > 1 else "Перевірте лінію для вашого будинку:"
+            ),
         }
         if (
             current.stage not in titles
@@ -269,6 +283,8 @@ class PowerAddressUx:
             ):
                 suffix = f", корпус {item.building}" if item.building else ""
                 return f"🏠 Будинок {item.number}{suffix}"
+            if isinstance(item, AssignmentChoice):
+                return _assignment_label(item)
             return item.label
 
         rows = tuple(
@@ -320,7 +336,7 @@ class PowerAddressUx:
                 or house.building.casefold() != building.casefold()
             ):
                 raise PowerAddressExpired
-            return self._choices(actor, current, "house_pick", (house,), "Перевірте будинок:")
+            return self._choices(actor, current, "house_pick", (house,))
         bound = 20 if draft.stage == "settlement_query" else 80
         if draft.stage not in {"settlement_query", "street_query"}:
             raise PowerAddressExpired
@@ -344,14 +360,13 @@ class PowerAddressUx:
                 current,
                 "settlement_pick",
                 settlements,
-                "Оберіть населений пункт у своїй території:",
             )
         if draft.settlement is None:
             raise PowerAddressExpired
         streets = await self.directory.streets(draft.seed, draft.settlement, query.strip())
         if any(item.settlement != draft.settlement for item in streets):
             raise PowerAddressExpired
-        return self._choices(actor, current, "street_pick", streets, "Оберіть вулицю:")
+        return self._choices(actor, current, "street_pick", streets)
 
     async def pick(self, actor: int, handle: str, index: int) -> View:
         draft = self._get(actor, handle)
@@ -374,7 +389,7 @@ class PowerAddressUx:
             if any(item.street != selected for item in houses):
                 raise PowerAddressExpired
             return self._choices(
-                actor, current, "house_pick", houses, "Оберіть будинок і корпус із довідника:"
+                actor, current, "house_pick", houses
             )
         if draft.stage == "house_pick" and isinstance(selected, HouseChoice):
             if selected.street != draft.street or draft.street is None or draft.settlement is None:
@@ -383,6 +398,15 @@ class PowerAddressUx:
             candidates = await self.directory.assignments(
                 draft.seed, draft.settlement, draft.street, selected
             )
+            if candidates == () and callable(getattr(self.directory, "house_by_number", None)):
+                retry = self._step(actor, current, stage="house_query", house=None)
+                return View(
+                    "🏠 Для цього будинку довідник не показав жодної лінії.\n\n"
+                    "Вулицю вже вибрано. Введіть номер будинку ще раз. "
+                    "Якщо є корпус, додайте його через кому, наприклад 12, 2. "
+                    "Квартиру не вказуйте.",
+                    self._controls(retry),
+                )
             for candidate in candidates:
                 validate_group(candidate.group_id, candidate.provider)
             return self._choices(
@@ -390,8 +414,6 @@ class PowerAddressUx:
                 current,
                 "assignment_pick",
                 candidates,
-                "У будинку кілька ліній. Оберіть свою. Якщо не знаєте — уточніть у оператора."
-                if len(candidates) > 1 else "Перевірте чергу для вашого будинку:",
             )
         if draft.stage == "assignment_pick" and isinstance(selected, AssignmentChoice):
             if requires_address_schedule(
@@ -402,8 +424,8 @@ class PowerAddressUx:
             validate_group(selected.group_id, selected.provider)
             current = self._step(actor, draft, stage="confirm", choices=(), assignment=selected)
             return View(
-                "Підтвердіть групу за адресою:\n"
-                f"{selected.label}\nГрупа: {selected.group_id}\n\n"
+                "Підтвердіть вибір:\n"
+                f"{_assignment_label(selected)}\n\n"
                 "Адреса використовується лише для пошуку й не зберігається. "
                 + (
                     "Налаштування сповіщень залишаться поточними. "
@@ -412,7 +434,7 @@ class PowerAddressUx:
                     "Налаштування повітряних тривог і уроків не зміняться. "
                 )
                 + "Це не підтверджує фактичну наявність світла.",
-                ((Button("✅ Підтвердити оператора / групу", f"pa:save:{current.handle}"),),)
+                ((Button("✅ Підтвердити вибір", f"pa:save:{current.handle}"),),)
                 + self._controls(current),
             )
         raise PowerAddressExpired
@@ -463,8 +485,8 @@ class PowerAddressUx:
         )
         if bind:
             return View(
-                f"✅ Група за адресою: {choice.group_id}\n{choice.provider.label}\n\n"
-                "Адресу не збережено. Якщо група зміниться, знайдіть її знову.",
+                f"✅ Черга за адресою: {choice.group_id}\n{choice.provider.label}\n\n"
+                "Адресу не збережено. Якщо лінія зміниться, повторіть пошук.",
                 ((Button("⚡ Перейти до графіка", "menu:power"),),),
             )
-        return View("✅ Оператор і група збережені. Адресу видалено з тимчасового вибору.", MANUAL)
+        return View("✅ Оператор і група збережені. Адресу не збережено.", PROVIDERS)
