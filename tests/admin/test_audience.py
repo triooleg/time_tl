@@ -59,6 +59,7 @@ def test_audience_handles_overlapping_categories_and_missing_school():
         calendar=0,
         alerts=1,
         power=0,
+        power_missing_address=0,
         lessons=0,
     )
     assert summarize(rows, None)["quiet"] is None
@@ -102,3 +103,38 @@ def test_school_directory_is_not_a_public_route(tmp_path, monkeypatch):
                     assert "Учень" not in (await client.get("/internal/connections")).text
 
     asyncio.run(check())
+
+
+def test_power_preference_and_address_are_distinct():
+    from datetime import datetime
+
+    from time_tl.admin.audience import power_status
+
+    now = datetime(2026, 12, 23)
+    pref = dict(
+        provider="dtek_dnipro", group="6.1", revision=1, version=2, enabled=True,
+        outage_enabled=True, restoration_enabled=True, outage_lead=10, restoration_lead=10,
+    )
+    row = dict(id="abc", power=pref, binding=None)
+    assert power_status(row, now) == (True, True)
+    assert power_status(row, datetime(2026, 11, 27)) == (True, False)
+    binding = dict(user="abc", provider="dtek_dnipro", group="6.1", revision=1)
+    assert power_status(dict(row, binding=binding), now) == (True, False)
+    for invalid in (dict(revision=True), dict(revision=2), dict(user="other"), dict(group="3.1")):
+        assert power_status(dict(row, binding=binding | invalid), now) == (True, True)
+    assert power_status(dict(row, power=pref | {"enabled": False}), now) == (False, False)
+    result = summarize([dict(row, uid=1, configured=True, activity=None,
+                             alerts=False, lessons=False, weather=False, calendar=False)], {})
+    assert result["power"] == 1
+    assert result["quiet"] == 0
+
+
+def test_admin_assets_use_content_version():
+    import hashlib
+
+    from time_tl.admin.app import _CSS, _JS, _dashboard_html
+
+    html = _dashboard_html("csrf", "simulation", 15, 120)
+    for ext, content in (("js", _JS), ("css", _CSS)):
+        digest = hashlib.sha256(content.encode()).hexdigest()[:16]
+        assert f'/static/admin.{ext}?v={digest}"' in html

@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from time_tl.domain.power_outages.models import requires_address_schedule
-from time_tl.infrastructure.db.power_map_preferences import decode
+from time_tl.infrastructure.db.power_map_preferences import decode, matches_address_binding
 
 PAGE_SIZE = 8
 
@@ -42,31 +42,26 @@ async def connections(
         return None
 
 
-def power_enabled(row: dict[str, Any]) -> bool:
+def power_status(row: dict[str, Any], now: datetime) -> tuple[bool, bool]:
+    """Count enabled settings separately from missing address confirmation."""
     if not row["power"]:
-        return False
+        return False, False
     try:
         sub = decode(row["power"], row["id"], allow_address_groups=True)
     except (ValueError, TypeError):
-        return False
-    if not sub.enabled:
-        return False
-    if not requires_address_schedule(sub.provider, datetime.now(ZoneInfo("Europe/Kyiv")).date()):
-        return True
-    return bool(
-        row["binding"]
-        == {
-            "user": row["id"],
-            "provider": sub.provider.value,
-            "revision": sub.revision,
-            "group": sub.group_id,
-        }
+        return False, False
+    missing = (
+        sub.enabled
+        and requires_address_schedule(sub.provider, now.date())
+        and not matches_address_binding(row["binding"], sub)
     )
+    return sub.enabled, missing
 
 
 def summarize(
     rows: list[dict[str, Any]], school: dict[int, tuple[bool, str]] | None
 ) -> dict[str, int | None]:
+    now = datetime.now(ZoneInfo("Europe/Kyiv"))
     cutoff = int(time.time()) - 30 * 86400
     counts = dict.fromkeys(
         (
@@ -76,6 +71,7 @@ def summarize(
             "alerts",
             "lessons",
             "power",
+            "power_missing_address",
             "weather",
             "calendar",
             "quiet",
@@ -90,7 +86,9 @@ def summarize(
         linked = (school or {}).get(row["uid"])
         counts["school"] += linked is not None
         subscriptions = {key: row[key] for key in ("alerts", "lessons", "calendar", "weather")}
-        subscriptions.update(power=power_enabled(row), school_notices=bool(linked and linked[0]))
+        power, missing = power_status(row, now)
+        counts["power_missing_address"] += int(missing)
+        subscriptions.update(power=power, school_notices=bool(linked and linked[0]))
         for key, enabled in subscriptions.items():
             counts[key] += int(enabled)
         counts["quiet"] += row["configured"] and not any(subscriptions.values())
@@ -113,12 +111,15 @@ PANEL = """
   <dl class="subscriptions">
     <div><dt>Тревоги</dt><dd data-count="alerts">—</dd></div>
     <div><dt>Начало уроков</dt><dd data-count="lessons">—</dd></div>
-    <div><dt>Отключения света</dt><dd data-count="power">—</dd></div>
+    <div><dt>Отключения света · включили</dt><dd data-count="power">—</dd></div>
+    <div><dt>Из них ждут привязки адреса</dt><dd data-count="power_missing_address">—</dd></div>
     <div><dt>Погода</dt><dd data-count="weather">—</dd></div>
     <div><dt>Календарь</dt><dd data-count="calendar">—</dd></div>
     <div><dt>ДЗ или дневник</dt><dd data-count="school_notices">—</dd></div>
   </dl>
-  <small>Считаем аккаунты с включёнными настройками. Один человек может выбрать несколько сервисов.
+  <small>Считаем аккаунты с включёнными настройками.
+  Для ДТЭК без подтверждённого адреса уведомления не отправляются.
+  Один человек может выбрать несколько сервисов.
   В «Без уведомлений» входят только завершившие настройку режима.
   Активность по сообщениям и кнопкам и блокировки по событиям Telegram учитываются с обновления.
   Прочерк означает, что данные недоступны.</small>

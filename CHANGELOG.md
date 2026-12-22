@@ -6,6 +6,12 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post20
+
+- Count enabled electricity notifications separately from missing address confirmations.
+- Version admin scripts and styles by content so updated counters and the school directory
+  work after a normal page reload.
+
 ## 0.2.5.post19
 
 - Split Telegram accounts and schedules, and show subscription counts by service.

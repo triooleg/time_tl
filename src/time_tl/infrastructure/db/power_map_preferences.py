@@ -41,13 +41,16 @@ def _binding(subscription: PowerSubscription) -> dict[str, str | int]:
 
 
 def _matches(marker: RuntimeSetting | None, subscription: PowerSubscription) -> bool:
+    return matches_address_binding(marker.value if marker is not None else None, subscription)
+
+
+def matches_address_binding(value: object, subscription: PowerSubscription) -> bool:
     return (
         subscription.provider is PowerProvider.DTEK
         and subscription.group_id in DTEK_ADDRESS_GROUPS
-        and marker is not None
-        and type(marker.value) is dict
-        and type(marker.value.get("revision")) is int
-        and marker.value == _binding(subscription)
+        and type(value) is dict
+        and type(value.get("revision")) is int
+        and value == _binding(subscription)
     )
 
 
