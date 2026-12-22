@@ -88,13 +88,33 @@ def test_main_menu_has_four_paired_rows():
         ["menu:settings", "menu:info"],
     ]
 
+    assert "очікувані опади за частинами доби" in app.info("weather").text
+    assert "Домашні завдання" in app.info("homework").text
+    assert "графік відключень" in app.info("power").text
+    assert "Для особистих подій із часом" in app.info(
+        "calendar", calendar_reminders_available=True
+    ).text
+    assert app.info().rows[-1][0].callback_data == "menu:home"
+    assert app.info("school") == app.info()
+    flags = dict(
+        school_available=True, address_available=True, calendar_reminders_available=True,
+        weather_notices=True, power_notices=True,
+    )
+    index = app.info(**flags)
+    assert all(1 <= len(row) <= 2 for row in index.rows)
+    topics = [b.callback_data[5:] for row in index.rows[:-1] for b in row]
+    assert len(set(topics)) == 10
+    from xml.etree import ElementTree
 
-    help_view = app.info(calendar_reminders_available=True)
-    assert "очікувані опади за частинами доби" in help_view.text
-    assert "Домашні завдання" in help_view.text
-    assert "графік відключень" in help_view.text.replace("\n", " ")
-    assert "Для особистих подій із часом" in help_view.text
-    assert help_view.rows[0][0].callback_data == "menu:home"
+    for topic in topics:
+        card = app.info(topic, **flags)
+        assert card.parse_mode == "HTML" and "Наприклад" in card.text
+        ElementTree.fromstring(f"<root>{card.text}</root>")
+        assert card.rows[0][0] in [b for row in app.menu(7).rows for b in row]
+        assert [b.callback_data for b in card.rows[-1]] == ["menu:info", "menu:home"]
+    assert "Пароль у чат не пиши" in app.info("school", **flags).text
+    assert "12, 2" in app.info("power", **flags).text
+    assert "12, 2" not in app.info("power").text
 
 
 def test_disabled_weather_has_no_dead_button_or_empty_row():
@@ -225,6 +245,10 @@ async def test_calendar_reminder_opt_in_and_home_status_use_committed_preference
     )
     assert CALENDAR_LINE not in (await app.menu(7)).text
 
+    index = await tap("menu:info")
+    assert "Наприклад" in (await tap("help:weather")).text
+    assert await tap("help:unknown") == index
+    assert await tap("menu:info") == index
     settings = await tap("calendar-reminders:settings")
     assert "вимкнено" in settings.text and "за 10 хв" in settings.text
     assert "власних особистих подій із зазначеним часом" in settings.text

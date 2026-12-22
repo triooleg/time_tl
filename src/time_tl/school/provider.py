@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 import httpx
 from bs4 import BeautifulSoup
 
+from .journal import NoteSubjects, collect
+
 KYIV = ZoneInfo("Europe/Kyiv")
 ORIGIN = "https://app.moiashkola.ua"
 GRID = "/odata/NamuDarbaiOData"
@@ -122,6 +124,7 @@ async def fetch(
     transport: httpx.AsyncBaseTransport | None = None,
     *,
     session: httpx.AsyncClient | None = None,
+    subjects: NoteSubjects | None = None,
     journal_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     async with (
@@ -206,7 +209,9 @@ async def fetch(
                     except ValueError:
                         # An incomplete optional day is not a confirmed day off.
                         continue
-        from .journal import collect
+        if subjects is not None:
+            for html in pages:
+                subjects.add_week(html)
 
         calendar = {}
         try:
@@ -218,7 +223,7 @@ async def fetch(
             pass
 
         return {
-            "school_updates": await collect(client, journal_state)
+            "school_updates": await collect(client, journal_state, subjects)
             if journal_state is not None and pupil
             else {},
             "pupil": pupil,

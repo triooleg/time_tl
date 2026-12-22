@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from datetime import datetime
 from typing import Any
+from unicodedata import normalize
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -93,7 +94,86 @@ def marks(html: str, details: dict[str, tuple[str, str]] | None = None) -> dict[
     return result
 
 
-def notes(html: str) -> dict[str, str]:
+def _display(value: str) -> str:
+    return re.sub(
+        r"(?i)(?:https?://|tg://|www\.|\b(?:[\w-]+\.)+[a-z]{2,63}/)\S+",
+        "[посилання в щоденнику]",
+        value,
+    )
+
+
+def _name(value: str) -> tuple[str, ...]:
+    words = normalize("NFC", value).casefold().replace("’", "'").replace("ʼ", "'").split()
+    return tuple(sorted(words))
+
+
+class NoteSubjects:
+    """Bounded to one pupil's authenticated sync and the following minute polls."""
+
+    def __init__(self) -> None:
+        self.days: dict[str, dict[tuple[str, ...], set[str]]] = {}
+        self.remaining = 4
+        self.paused = False
+
+    def add_week(self, html: str) -> None:
+        for table in BeautifulSoup(html, "html.parser").select("table.border"):
+            lines = table.select("tr")
+            if not lines:
+                continue
+            day = clean(lines[0]).split(",")[0].strip()
+            if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", day):
+                continue
+            teachers = self.days.setdefault(day, {})
+            for line in lines[1:]:
+                cells = [clean(c) for c in line.find_all("td", recursive=False)]
+                if len(cells) < 6 or not re.fullmatch(
+                    r"\d{1,2}:\d\d\s*[-–]\s*\d{1,2}:\d\d", cells[2]
+                ):
+                    teachers.clear()
+                    break
+                teachers.setdefault(_name(cells[5]), set()).add(cells[4])
+
+    def subject(self, day: str, author: str) -> str:
+        key = _name(author)
+        matches = self.days.get(day, {}).get(key, set())
+        if len(key) >= 2 and len(matches) == 1:
+            return next(iter(matches))
+        return ""
+
+    async def read(self, client: httpx.AsyncClient) -> dict[str, str]:
+        from .provider import WEEK
+
+        try:
+            html = await page(client, NOTES)
+        except httpx.HTTPStatusError as exc:
+            self.paused = exc.response.status_code < 500
+            raise
+        missing: dict[str, None] = {}
+        result = notes(html, self, missing)
+        if not missing or not self.remaining:
+            return result
+        # Enrich older notes only when the authenticated timetable contains their exact date.
+        try:
+            async with asyncio.timeout(6):
+                for day in missing:
+                    if day in self.days or not self.remaining:
+                        continue
+                    self.remaining -= 1
+                    self.add_week(await page(client, f"{WEEK}?data={day}"))
+                    if day not in self.days:
+                        self.remaining = 0
+                        break
+        except httpx.HTTPStatusError as exc:
+            self.paused = exc.response.status_code < 500
+            self.remaining = 0
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            self.remaining = 0
+        return notes(html, self)
+
+
+def notes(
+    html: str, subjects: NoteSubjects | None = None, missing: dict[str, None] | None = None
+) -> dict[str, str]:
     result = {}
     dates: dict[str, datetime] = {}
     for row in rows(html, ["Дата запису", "Працівник", "Дата уроку", "Тип", "Текст"]):
@@ -113,11 +193,19 @@ def notes(html: str) -> dict[str, str]:
             repr((posted, author, date if lesson else "", kind, body))
         )
         dates[key] = recorded
-        text = re.sub(r"https?://\S+", "[посилання в щоденнику]", body)
+        subject = ""
+        if lesson and subjects and len(_name(author)) >= 2:
+            if missing is not None and date not in subjects.days:
+                missing[date] = None
+            subject = subjects.subject(date, author)
+        teacher = author if author not in ("", "-", "—") else "не вказано"
+        subject = subject or ("не вдалося визначити" if lesson else "не вказано")
+        text = _display(body)
         if len(text) > 1500:
             text = text[:1500] + "… Повний текст у щоденнику."
         result[key] = (
-            f"💬 Повідомлення вчителя · {kind[:64]}\n"
+            f"💬 Повідомлення вчителя · {_display(kind)[:64]}\n"
+            f"📚 Предмет · {_display(subject)[:180]}\n👤 Від кого · {_display(teacher)[:120]}\n"
             f"{lesson}Запис · {recorded:%d.%m.%Y %H:%M}\n\n{text}"
         )
     return {key: result[key] for key in sorted(result, key=dates.__getitem__, reverse=True)}
@@ -160,7 +248,9 @@ async def collect_marks(client: httpx.AsyncClient, prior: dict[str, Any]) -> dic
     return result
 
 
-async def collect(client: httpx.AsyncClient, prior: dict[str, Any]) -> dict[str, dict[str, str]]:
+async def collect(
+    client: httpx.AsyncClient, prior: dict[str, Any], subjects: NoteSubjects | None = None
+) -> dict[str, dict[str, str]]:
     found: dict[str, dict[str, str]] = {}
     summary = {}
     for field, path, parser in (("average", AVERAGE, average), ("finals", FINALS, finals)):
@@ -174,7 +264,7 @@ async def collect(client: httpx.AsyncClient, prior: dict[str, Any]) -> dict[str,
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
         pass
     try:
-        found["notes"] = notes(await page(client, NOTES))
+        found["notes"] = await (subjects or NoteSubjects()).read(client)
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
         pass
     return found

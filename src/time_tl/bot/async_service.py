@@ -432,8 +432,17 @@ class AsyncTelegramApplication:
             ),
         )
 
-    def info(self) -> View:
-        return self._app.info(calendar_reminders_available=self.calendar_reminder_port is not None)
+    def info(self, topic: str = "") -> View:
+        from .school import enabled as school_enabled
+
+        return self._app.info(
+            topic,
+            calendar_reminders_available=self.calendar_reminder_port is not None,
+            school_available=self.homework_enabled and school_enabled(),
+            address_available=self.power_address_ux is not None,
+            power_notices=bool(self.power_ux and self.power_ux.notifications_available),
+            weather_notices=bool(self.weather_ux and self.weather_ux.notifications_available),
+        )
 
     def notifications_menu(self) -> View:
         view = self._app.notifications_menu()
@@ -1776,6 +1785,10 @@ def build_async_router(
     @router.callback_query(F.data == "menu:info")
     async def info(callback: CallbackQuery) -> None:
         await _edit(callback, application.info())
+
+    @router.callback_query(F.data.startswith("help:"))
+    async def help_topic(callback: CallbackQuery) -> None:
+        await _edit(callback, application.info(_callback_data(callback)[5:]))
 
     @router.callback_query(F.data == "menu:notifications")
     async def notifications(callback: CallbackQuery) -> None:

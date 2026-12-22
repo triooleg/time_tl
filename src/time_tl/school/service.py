@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 
+from .journal import NoteSubjects
 from .provider import KYIV, ORIGIN, LoginRequired, fetch
 from .store import Store, secret
 
@@ -42,16 +43,21 @@ background:#eef4ff;padding:.6rem;border-radius:.5rem}</style>
 <button>Отримати код підтвердження</button></form></html>"""
 
 
-async def watch_notes(store: Store, uid: int, generation: str, client: httpx.AsyncClient) -> None:
-    from .journal import NOTES, notes, page
+async def watch_notes(
+    store: Store, uid: int, generation: str, client: httpx.AsyncClient,
+    subjects: NoteSubjects | None = None,
+) -> None:
+    subjects = subjects or NoteSubjects()
 
     try:
         for _ in range(29):
+            if subjects.paused:
+                return
             await asyncio.sleep(60)
             try:
                 if not store.update_notes(uid, generation, None):
                     return
-                entries = notes(await page(client, NOTES))
+                entries = await subjects.read(client)
                 if not store.update_notes(uid, generation, entries):
                     return
             except httpx.HTTPStatusError as exc:
@@ -90,12 +96,14 @@ async def sync_one(
         async with asyncio.timeout(100):
             account = store.read(uid)
             if account and account.get("journal_enabled"):
+                subjects = NoteSubjects()
                 session = httpx.AsyncClient(base_url=ORIGIN, timeout=12, trust_env=False)
                 result = await fetch(
                     login,
                     password,
                     datetime.now(KYIV).date(),
                     session=session,
+                    subjects=subjects,
                     journal_state=account.get("journal", {}),
                 )
             else:
@@ -114,7 +122,7 @@ async def sync_one(
                     watchers.pop(owner)
             if len(watchers) < 128:
                 watchers[uid] = asyncio.create_task(
-                    watch_notes(store, uid, claim["generation"], session)
+                    watch_notes(store, uid, claim["generation"], session, subjects)
                 )
                 session = None
     finally:

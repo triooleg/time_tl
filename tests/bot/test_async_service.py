@@ -291,11 +291,11 @@ class AsyncTelegramApplicationTests(unittest.IsolatedAsyncioTestCase):
             ],
             labels,
         )
-        info = self.app.info()
+        info = self.app.info("alerts")
         self.assertIn("не пропонує підключатися під час тривоги", info.text)
         self.assertIn("підтвердженого офіційного відбою", info.text)
-        self.assertIn("лише тоді", info.text)
-        self.assertEqual("menu:home", info.rows[0][0].callback_data)
+        self.assertIn("лише тоді", self.app.info("notices").text)
+        self.assertEqual("menu:home", info.rows[-1][-1].callback_data)
 
         notifications = self.app.notifications_menu()
         self.assertEqual("menu:mode", notifications.rows[0][0].callback_data)

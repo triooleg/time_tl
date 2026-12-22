@@ -6,6 +6,12 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post16
+
+- Add Ukrainian step-by-step help cards with examples and shortcuts for enabled services.
+- Show the teacher and subject in school feedback and history. Match the lesson date and
+  full teacher name against the pupil's timetable without replaying older notes.
+
 ## 0.2.5.post15
 
 - Skip a daily summary if its territory record disappears before the final delivery check.

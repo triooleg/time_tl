@@ -1006,3 +1006,79 @@ async def test_holiday_cache_survives_partial_sync_then_refreshes(store, monkeyp
         s.finish(s.claim(), result, None if result else "unavailable")
         assert await lesson_paused(42, NOW) is paused
         clock += 1800
+
+
+async def test_note_subject_history_and_minute_poll_without_replay():
+    from time_tl.bot.school import teacher_view
+    from time_tl.school.journal import NOTES, NoteSubjects, advance, notes
+    from time_tl.school.provider import ORIGIN, WEEK
+
+    html = """<table><tr><th>Дата запису</th><th>Працівник</th>
+    <th>Дата уроку</th><th>Тип</th><th>Текст</th></tr>
+    <tr><td>24.12.2026 17:05</td><td>Олена Коваль</td><td>23.12.2026</td>
+    <td>Похвала</td><td>Чудово!</td></tr></table>"""
+    week = TABLE.replace("teacher", "Коваль Олена")
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path == NOTES:
+            return httpx.Response(200, text=html)
+        assert request.url.params["data"] == "23.12.2026"
+        return httpx.Response(200, text=week)
+
+    subjects = NoteSubjects()
+    async with httpx.AsyncClient(base_url=ORIGIN, transport=httpx.MockTransport(respond)) as client:
+        enriched = await subjects.read(client)
+        assert await subjects.read(client) == enriched
+    assert calls == [NOTES, WEEK, NOTES]
+    key, body = next(iter(enriched.items()))
+    assert "Математика" in body and "Олена Коваль" in body
+    assert key in notes(html)
+    stamp = int(NOW.timestamp())
+    baseline = advance({}, {"notes": {key: "old"}}, stamp)
+    state = advance(baseline, {"notes": enriched}, stamp + 60)
+    assert not state["notes"]["pending"]
+    assert body in teacher_view(dict(journal=state, journal_enabled=True), 0, NOW).text
+    first = advance(advance({}, {"notes": {}}, stamp), {"notes": enriched}, stamp + 60)
+    assert first["notes"]["pending"][key]["body"] == body
+    assert "Математика" not in str(notes(html.replace("Олена", "Ольга"), subjects))
+    assert "Математика" not in str(notes(html.replace("23.12", "24.12"), subjects))
+    subjects.add_week(week.replace("Математика", "Українська мова"))
+    assert "не вдалося визначити" in notes(html, subjects)[key]
+    assert "не вказано" in str(notes(html.replace("23.12.2026", "—"), subjects))
+    assert "Математика" not in str(notes(html, NoteSubjects()))
+
+    def timeout(request):
+        if request.url.path == NOTES:
+            return httpx.Response(200, text=html)
+        raise httpx.ReadTimeout("unavailable")
+
+    async with httpx.AsyncClient(base_url=ORIGIN, transport=httpx.MockTransport(timeout)) as client:
+        assert await NoteSubjects().read(client) == notes(html)
+
+    for status in (302, 403, 429):
+        def refused(request, code=status):
+            if request.url.path == NOTES:
+                return httpx.Response(200, text=html)
+            return httpx.Response(code)
+
+        session = NoteSubjects()
+        transport = httpx.MockTransport(refused)
+        async with httpx.AsyncClient(base_url=ORIGIN, transport=transport) as client:
+            assert await session.read(client) == notes(html)
+        assert session.paused
+        session = NoteSubjects()
+        transport = httpx.MockTransport(lambda request, code=status: httpx.Response(code))
+        async with httpx.AsyncClient(base_url=ORIGIN, transport=transport) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await session.read(client)
+        assert session.paused
+
+    private = NoteSubjects()
+    private.add_week(week.replace("Математика", "Математика HTTPS://example.invalid/"))
+    assert "example.invalid" not in notes(html, private)[key]
+    unsafe = html.replace("Олена", "https://example.invalid/")
+    unsafe = unsafe.replace("Похвала", "www.test.invalid")
+    unsafe = unsafe.replace("Чудово!", "video.example.invalid/path")
+    assert ".invalid" not in next(iter(notes(unsafe).values()))
