@@ -6,6 +6,11 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post8 — candidate
+
+- Optional «Моя школа» student connection, tomorrow's timetable and homework,
+  local completion tracking and 30-minute sync. See [setup](docs/MOIA-SHKOLA.md).
+
 ## 0.2.5.post7 — 2026-12-06
 
 - Accept the optional numeric threat identifier supplied by alerts.in.ua while

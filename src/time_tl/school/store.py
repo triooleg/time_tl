@@ -1,0 +1,171 @@
+"""Private local volume. Only the school synchronizer receives the credential key."""
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any
+
+from cryptography.fernet import Fernet
+
+
+def secret(name: str) -> str:
+    filename = os.getenv(name + "_FILE")
+    if filename:
+        return Path(filename).read_text(encoding="ascii").strip()
+    return os.environ[name]
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def revision(item: dict[str, Any]) -> str:
+    return digest(json.dumps(item, sort_keys=True))[:20]
+
+
+class Store:
+    def __init__(self, path: str, cache_key: str):
+        self.path = path
+        self.cache = Fernet(cache_key)
+
+    @contextmanager
+    def db(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def init(self) -> None:
+        with self.db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS account(
+                uid INTEGER PRIMARY KEY, secret BLOB NOT NULL, snapshot BLOB,
+                updated INTEGER, due INTEGER NOT NULL, error TEXT,
+                generation TEXT NOT NULL, candidate BLOB)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS pairing(
+                uid INTEGER PRIMARY KEY, ticket TEXT UNIQUE, expires INTEGER,
+                proof TEXT, pending BLOB)""")
+
+    def issue(self, uid: int) -> str:
+        code = secrets.token_urlsafe(18)
+        with self.db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO pairing VALUES(?,?,?,NULL,NULL)",
+                (uid, digest(code), int(time.time()) + 600),
+            )
+        return code
+
+    def stage(self, code: str, login: str, password: str, key: Fernet) -> str:
+        proof = secrets.token_urlsafe(16)
+        with self.db() as db:
+            row = db.execute(
+                "SELECT uid FROM pairing WHERE ticket=? AND expires>?", (digest(code), time.time())
+            ).fetchone()
+            if not row:
+                raise ValueError
+            encrypted = key.encrypt(json.dumps([row[0], login, password]).encode())
+            db.execute(
+                "UPDATE pairing SET ticket=NULL,proof=?,pending=? WHERE uid=?",
+                (digest(proof), encrypted, row[0]),
+            )
+        return proof
+
+    def confirm(self, uid: int, proof: str) -> None:
+        with self.db() as db:
+            row = db.execute(
+                "SELECT pending FROM pairing WHERE uid=? AND proof=? AND expires>?",
+                (uid, digest(proof), time.time()),
+            ).fetchone()
+            if not row:
+                raise ValueError
+            db.execute(
+                "INSERT INTO account VALUES(?,?,NULL,NULL,0,NULL,?,NULL) "
+                "ON CONFLICT(uid) DO UPDATE SET candidate=excluded.secret, "
+                "generation=excluded.generation,due=0,error=NULL",
+                (uid, row[0], secrets.token_hex(16)),
+            )
+            db.execute("DELETE FROM pairing WHERE uid=?", (uid,))
+
+    def unlink(self, uid: int) -> None:
+        with self.db() as db:
+            db.execute("DELETE FROM pairing WHERE uid=?", (uid,))
+            db.execute("DELETE FROM account WHERE uid=?", (uid,))
+
+    def claim(self) -> sqlite3.Row | None:
+        now = int(time.time())
+        with self.db() as db:
+            db.execute("DELETE FROM pairing WHERE expires<=?", (now,))
+            row: sqlite3.Row | None = db.execute(
+                "SELECT uid,coalesce(candidate,secret) AS secret,generation FROM account "
+                "WHERE due<=? "
+                "AND error IS NOT 'login' AND error IS NOT 'pupil' ORDER BY due LIMIT 1",
+                (now,),
+            ).fetchone()
+            if row:
+                db.execute("UPDATE account SET due=? WHERE uid=?", (now + 1800, row["uid"]))
+            return row
+
+    def read(self, uid: int, mark: str = "") -> dict[str, Any] | None:
+        with self.db() as db:
+            row = db.execute("SELECT * FROM account WHERE uid=?", (uid,)).fetchone()
+            if not row:
+                return None
+            data = self.decode(uid, row["snapshot"])
+            if mark:
+                action, token = mark.split(":")
+                if action not in ("done", "undo") or not any(
+                    revision(i) == token and not i["submitted"] for i in data["items"]
+                ):
+                    raise ValueError
+                done = set(data["done"])
+                (done.add if action == "done" else done.discard)(token)
+                data["done"] = sorted(done)
+                db.execute(
+                    "UPDATE account SET snapshot=? WHERE uid=?", (self.encode(uid, data), uid)
+                )
+            return dict(data, updated=row["updated"], error=row["error"])
+
+    def encode(self, uid: int, data: dict[str, Any]) -> bytes:
+        return self.cache.encrypt(json.dumps([uid, data]).encode())
+
+    def decode(self, uid: int, blob: bytes | None) -> dict[str, Any]:
+        if blob is None:
+            return {"items": [], "done": []}
+        owner, data = json.loads(self.cache.decrypt(blob))
+        if uid != owner:
+            raise ValueError
+        return dict(data)
+
+    def finish(self, claim: sqlite3.Row, result: dict[str, Any] | None, error: str | None) -> None:
+        uid = claim["uid"]
+        with self.db() as db:
+            row = db.execute(
+                "SELECT snapshot,candidate FROM account WHERE uid=? AND generation=?",
+                (uid, claim["generation"]),
+            ).fetchone()
+            if not row:
+                return
+            if result is None:
+                if row["candidate"] and error == "login" and row["snapshot"]:
+                    db.execute(
+                        "UPDATE account SET candidate=NULL,error='reconnect' WHERE uid=?", (uid,)
+                    )
+                else:
+                    db.execute("UPDATE account SET error=? WHERE uid=?", (error, uid))
+                return
+            old = self.decode(uid, row[0])
+            if old.get("pupil") and old["pupil"] != result.get("pupil"):
+                db.execute("UPDATE account SET error='pupil',candidate=NULL WHERE uid=?", (uid,))
+                return
+            current = {revision(item) for item in result["items"]}
+            done = sorted(set(old["done"]) & current)
+            db.execute(
+                "UPDATE account SET snapshot=?,updated=?,error=NULL, "
+                "secret=coalesce(candidate,secret),candidate=NULL WHERE uid=?",
+                (self.encode(uid, dict(result, done=done)), int(time.time()), uid),
+            )

@@ -1,0 +1,22 @@
+name: time-tl-school
+services:
+  school:
+    build: .
+    entrypoint: ["python", "-m", "uvicorn"]
+    command: ["time_tl.school.service:create_app", "--factory", "--host", "0.0.0.0", "--port", "8097", "--no-access-log"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:8097:8097"]
+    environment:
+      SCHOOL_ORIGIN: ${SCHOOL_ORIGIN:?HTTPS origin required}
+      SCHOOL_DB: /school-data/school.db
+      SCHOOL_CACHE_KEY: ${SCHOOL_CACHE_KEY:?cache key required}
+      SCHOOL_PASSWORD_KEY: ${SCHOOL_PASSWORD_KEY:?separate credential key required}
+    volumes:
+      - type: bind
+        source: ${SCHOOL_DATA_DIR:?private local directory required}
+        target: /school-data
+        bind:
+          create_host_path: false

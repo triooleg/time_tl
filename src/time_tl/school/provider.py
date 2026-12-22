@@ -1,0 +1,143 @@
+"""Read only student-facing pages of Moia Shkola. No cookies leave the client."""
+
+import re
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+from bs4 import BeautifulSoup
+
+KYIV = ZoneInfo("Europe/Kyiv")
+ORIGIN = "https://app.moiashkola.ua"
+GRID = "/odata/NamuDarbaiOData"
+WEEK = "/TvarkarascioIrasas/MokinioTvarkarastis"
+
+
+class LoginRequired(Exception):
+    pass
+
+
+def school_date(value: str) -> date:
+    dt = datetime.fromisoformat(value)
+    return (dt.astimezone(KYIV) if dt.tzinfo else dt).date()
+
+
+def plain(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError
+    text = BeautifulSoup(value, "html.parser").get_text(" ", strip=True) if "<" in value else value
+    return " ".join(text.split())
+
+
+def homework(row: dict[str, Any]) -> dict[str, Any]:
+    lesson = school_date(row["PamokosData"])
+    deadline = row["AtliktiIki"]
+    due = school_date(deadline) if deadline is not None else lesson
+    subject = plain(row["Dalykas"])
+    body = row.get("AdaptuotasNamuDarbas") if row.get("Adaptuotas") else None
+    text = plain(body or row["UzduotiesAprasymas"] or "")
+    if type(row["Id"]) is not int or row["Id"] <= 0 or not subject:
+        raise ValueError
+    if row.get("Failai"):
+        text += " 📎 Файли у «Моя школа»"
+    return dict(
+        id=row["Id"],
+        subject=subject,
+        day=due.isoformat(),
+        undated=deadline is None,
+        text=text or "Опис дивіться в щоденнику",
+        submitted=bool(row.get("NamuDarbuPridavimoData")),
+    )
+
+
+def schedule(html: str, day: date) -> list[list[str]]:
+    page = BeautifulSoup(html, "html.parser")
+    for table in page.select("table.border"):
+        rows = table.select("tr")
+        if not rows or rows[0].get_text(strip=True).split(",")[0] != day.strftime("%d.%m.%Y"):
+            continue
+        result = []
+        for row in rows[1:]:
+            cells = [x.get_text(" ", strip=True) for x in row.select("td")]
+            if len(cells) == 1 and cells[0].rstrip(".") == "Немає уроків" and len(rows) == 2:
+                return []
+            if (
+                len(cells) < 5
+                or not cells[4]
+                or not re.fullmatch(r"\d{1,2}:\d\d\s*[-–]\s*\d{1,2}:\d\d", cells[2])
+            ):
+                raise ValueError
+            result.append([cells[2], cells[4]])
+        if result:
+            return result
+    raise ValueError
+
+
+async def fetch(
+    login: str, password: str, today: date, transport: httpx.AsyncBaseTransport | None = None
+) -> dict[str, Any]:
+    async with httpx.AsyncClient(
+        base_url=ORIGIN, transport=transport, timeout=12, trust_env=False
+    ) as client:
+        start = await client.get("/")
+        start.raise_for_status()
+        form = BeautifulSoup(start.text, "html.parser").select_one('form[action="/"]')
+        if (
+            not form
+            or not form.select_one('input[name="UserName"]')
+            or not form.select_one('input[name="Password"]')
+        ):
+            raise ValueError
+        fields = {
+            str(i["name"]): str(i.get("value", ""))
+            for i in form.select('input[type="hidden"][name]')
+        }
+        response = await client.post("/", data={**fields, "UserName": login, "Password": password})
+        if response.status_code in (401, 403) or (
+            response.status_code == 200 and 'name="Password"' in response.text
+        ):
+            raise LoginRequired
+        if response.status_code not in (200, 302, 303):
+            raise ValueError
+        tasks = {}
+        total = None
+        pupil = None
+        for offset in range(0, 3000, 30):
+            params = {"$format": "json", "$top": "30", "$count": "true", "$skip": str(offset)}
+            r = await client.get(
+                GRID, params=params, headers={"X-Requested-With": "XMLHttpRequest"}
+            )
+            if r.status_code in (401, 403) or "Prisijungimas" in r.headers.get("location", ""):
+                raise LoginRequired
+            r.raise_for_status()
+            data = r.json()
+            if total is None:
+                total = data["@odata.count"]
+            values = data["value"]
+            if (
+                type(total) is not int
+                or data["@odata.count"] != total
+                or len(values) != min(30, total - offset)
+            ):
+                raise ValueError
+            for row in values:
+                if pupil is None:
+                    pupil = row["MokiniaiId"]
+                if not pupil or row["MokiniaiId"] != pupil or row["Id"] in tasks:
+                    raise ValueError
+                tasks[row["Id"]] = homework(row)
+            if len(tasks) == total:
+                break
+        else:
+            raise ValueError
+        tomorrow = today + timedelta(days=1)
+        week = await client.get(WEEK, params={"data": tomorrow.strftime("%d.%m.%Y")})
+        week.raise_for_status()
+        lessons = schedule(week.text, tomorrow)
+        return {
+            "pupil": pupil,
+            "for": tomorrow.isoformat(),
+            "lessons": lessons,
+            "items": [x for x in tasks.values() if x["day"] >= today.isoformat()],
+        }

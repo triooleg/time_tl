@@ -1,0 +1,130 @@
+"""Run as a single separate process with HTTPS termination upstream."""
+
+import asyncio
+import json
+import os
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
+from urllib.parse import parse_qs
+
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
+
+from .provider import KYIV, LoginRequired, fetch
+from .store import Store, secret
+
+FORM = """<!doctype html><html lang="uk"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Моя школа · Time TL</title>
+<style>body{max-width:26rem;margin:8vh auto;padding:1rem;font:18px system-ui;color:#152644}
+input,button{display:block;box-sizing:border-box;width:100%;padding:.7rem;
+font:inherit;margin:.4rem 0 1rem;border-radius:.6rem;border:1px solid #abc}
+button{background:#1748ad;color:white}</style>
+<h1>Моя школа</h1>
+<p>Використовуйте код лише зі свого приватного чату Time TL.
+Підключайте лише свій учнівський обліковий запис або акаунт дитини, яким маєте право керувати.</p>
+<p>Time TL зберігатиме логін і пароль зашифрованими та читатиме розклад і домашні завдання
+кожні 30 хвилин. Відключити та видалити дані можна в боті.</p>
+<form method="post" autocomplete="off">
+<label>Код з бота<input required name="code" maxlength="40"></label>
+<label>Логін<input required name="login" maxlength="256"></label>
+<label>Пароль<input required name="password" type="password" maxlength="512"></label>
+<button>Отримати код підтвердження</button></form></html>"""
+
+
+async def sync_one(store: Store, key: Fernet, claim: sqlite3.Row) -> None:
+    try:
+        uid, login, password = json.loads(key.decrypt(claim["secret"]))
+        if uid != claim["uid"]:
+            raise ValueError
+        async with asyncio.timeout(100):
+            result = await fetch(login, password, datetime.now(KYIV).date())
+    except LoginRequired:
+        store.finish(claim, None, "login")
+    except Exception:
+        # No exceptions, response bodies or account details in external logs.
+        store.finish(claim, None, "unavailable")
+    else:
+        store.finish(claim, result, None)
+
+
+async def run(store: Store, key: Fernet) -> None:
+    while True:
+        try:
+            row = store.claim()
+            if row:
+                await sync_one(store, key, row)
+        except Exception:
+            await asyncio.sleep(10)
+        else:
+            await asyncio.sleep(1 if row else 5)
+
+
+def create_app() -> FastAPI:
+    store = Store(os.environ["SCHOOL_DB"], secret("SCHOOL_CACHE_KEY"))
+    key = Fernet(secret("SCHOOL_PASSWORD_KEY"))
+    if secret("SCHOOL_CACHE_KEY") == secret("SCHOOL_PASSWORD_KEY"):
+        raise ValueError("Use separate school keys")
+    origin = os.environ["SCHOOL_ORIGIN"]
+    if not origin.startswith("https://") or "/" in origin[8:]:
+        raise ValueError("HTTPS origin required")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        store.init()
+        task = asyncio.create_task(run(store, key))
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    headers = {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "same-origin",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+        "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    }
+
+    @app.get("/school")
+    async def form() -> HTMLResponse:
+        return HTMLResponse(FORM, headers=headers)
+
+    @app.post("/school")
+    async def connect(request: Request) -> HTMLResponse:
+        try:
+            if (
+                request.headers.get("origin") != origin
+                or request.headers.get("content-type") != "application/x-www-form-urlencoded"
+            ):
+                raise ValueError
+            raw = bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw) > 10000:
+                    raise ValueError
+            data = parse_qs(raw.decode(), strict_parsing=True, max_num_fields=3)
+            code, login, password = (
+                data["code"][0].strip(),
+                data["login"][0].strip(),
+                data["password"][0],
+            )
+            if not login or len(login) > 256 or not password or len(password) > 512:
+                raise ValueError
+            proof = store.stage(code, login, password, key)
+        except (ValueError, KeyError, sqlite3.Error):
+            return HTMLResponse(
+                "Перевірте поля або отримайте новий код у боті.", 400, headers=headers
+            )
+        return HTMLResponse(
+            "<p>Поверніться до свого приватного чату Time TL. "
+            "Надішліть лише цей одноразовий код до завершення 10 хвилин:</p>"
+            f"<code>{proof}</code>",
+            headers=headers,
+        )
+
+    return app

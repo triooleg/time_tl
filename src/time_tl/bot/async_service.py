@@ -1441,6 +1441,9 @@ class AsyncTelegramApplication:
             if not self._app.data_deletion_is_confirmed(user_id, token):
                 view = self._app._expired_data_deletion_view()
             else:
+                from .school import forget
+
+                await forget(user_id)
                 await self.repository.delete_account(user_id)
                 self._app.clear_user_process_state(user_id)
                 view = View(

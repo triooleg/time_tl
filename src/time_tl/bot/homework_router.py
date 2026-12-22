@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from time_tl.domain.homework import HomeworkSourceType
 
+from . import school
 from .models import Button, View
 
 _KYIV = ZoneInfo("Europe/Kyiv")
@@ -154,12 +155,14 @@ class HomeworkUx:
 
     @staticmethod
     def menu() -> View:
+        extra = ((Button("🏫 Моя школа · на завтра", "school:view"),),) if school.enabled() else ()
         return View(
             "📝 Домашні завдання\n\n"
             "Додавайте завдання вручну до предметів активного розкладу. "
             "Завдання бачите лише ви.\n\n"
             "⚠️ Цей розділ не замінює офіційні сповіщення про небезпеку.",
             (
+                *extra,
                 (Button("➕ Додати завдання", "hw:add"),),
                 (Button("📋 Мої завдання", "hw:list"),),
                 (Button("🏠 Головне меню", "menu:home"),),
@@ -378,6 +381,8 @@ def build_homework_router(ux: HomeworkUx) -> Any:
         draft_due = State()
 
     router = Router(name="time_tl_homework")
+    if school.enabled():
+        router.include_router(school.build_school_router())
 
     async def edit_safely(callback: CallbackQuery, operation: Any) -> None:
         try:

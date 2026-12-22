@@ -7,6 +7,7 @@ import asyncio
 import html
 import ipaddress
 import math
+import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -377,6 +378,11 @@ def create_async_admin_app(
 
     register_geography(app)
 
+    if socket := os.environ.get("SCHOOL_SOCKET"):
+        from time_tl.school.ingress import register_school
+
+        register_school(app, os.environ["SCHOOL_ORIGIN"], socket)
+
     @app.middleware("http")
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -387,7 +393,7 @@ def create_async_admin_app(
                 "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
-                "Referrer-Policy": "no-referrer",
+                "Referrer-Policy": "same-origin" if request.url.path == "/school" else "no-referrer",
                 "Cache-Control": "no-store",
                 "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
             }
