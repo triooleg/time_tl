@@ -96,15 +96,21 @@ async def test_power_location_reuses_actor_catalogue_katottg_without_updating_al
     monkeypatch.setattr(
         territories, "PostgresTerritoryCatalogRepository", Mock(return_value=catalog)
     )
+    from time_tl.runtime.power_map_bot import PostgresMapPowerBotPort
+
     seed = await PostgresPowerBotPort(factory, Mock()).location_seed(42)
     assert seed.katottg == "UA12000000000090473" and seed.needs_settlement
     statement = session.scalar.call_args.args[0]
     assert statement.compile().params == {"telegram_user_id_1": 42}
-    catalog.get_path.assert_awaited_once_with(provider="alerts_in_ua", region_id="5272")
+    catalog.get_path.assert_awaited_once_with(provider="alerts.in.ua", region_id="5272")
+    catalog.get_path.reset_mock()
+    assert await PostgresMapPowerBotPort(factory).location_seed(42) == seed
+    catalog.get_path.assert_awaited_once_with(provider="alerts.in.ua", region_id="5272")
     session.execute.assert_not_awaited()
     session.commit.assert_not_awaited()
     catalog.get_path.side_effect = LookupError("retired catalogue selection")
     assert await PostgresPowerBotPort(factory, Mock()).location_seed(42) is None
+    assert await PostgresMapPowerBotPort(factory).location_seed(42) is None
     catalog.get_path.side_effect = RuntimeError("corrupt active catalogue")
     with pytest.raises(RuntimeError, match="corrupt active catalogue"):
         await PostgresPowerBotPort(factory, Mock()).location_seed(42)

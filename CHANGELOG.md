@@ -6,7 +6,11 @@ deployments and their verification.
 
 ## Unreleased
 
-## 0.2.5.post13 — candidate
+## 0.2.5.post14
+
+- Use the active alerts.in.ua territory catalogue for both power address lookup paths. Preserve the confirmed alert region.
+
+## 0.2.5.post13
 
 - Pause lesson, return-to-lesson and homework notifications during confirmed school holidays.
 

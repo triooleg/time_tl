@@ -98,7 +98,7 @@ class PostgresMapPowerBotPort:
             return None
         try:
             path = await PostgresTerritoryCatalogRepository(self._factory).get_path(
-                provider="alerts_in_ua", region_id=str(region_id)
+                provider="alerts.in.ua", region_id=str(region_id)
             )
         except LookupError:
             return None
