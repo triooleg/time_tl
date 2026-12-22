@@ -9,7 +9,13 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from time_tl.domain.power_outages.models import PowerProvider, PowerSubscription, validate_lead
+from time_tl.domain.power_outages.models import (
+    DTEK_ADDRESS_GROUPS,
+    GROUPS,
+    PowerProvider,
+    PowerSubscription,
+    validate_lead,
+)
 
 from .models import RuntimeSetting, User
 
@@ -21,7 +27,39 @@ def preference_key(user_id: str) -> str:
     return PREFIX + str(UUID(user_id))
 
 
-def decode(value: object, user_id: str) -> PowerSubscription:
+def binding_key(user_id: str) -> str:
+    return "power_api_address_binding:" + str(UUID(user_id))
+
+
+def _binding(subscription: PowerSubscription) -> dict[str, str | int]:
+    return {
+        "user": subscription.user_id,
+        "provider": subscription.provider.value,
+        "group": subscription.group_id,
+        "revision": subscription.revision,
+    }
+
+
+def _matches(marker: RuntimeSetting | None, subscription: PowerSubscription) -> bool:
+    return (
+        subscription.provider is PowerProvider.DTEK
+        and subscription.group_id in DTEK_ADDRESS_GROUPS
+        and marker is not None
+        and type(marker.value) is dict
+        and type(marker.value.get("revision")) is int
+        and marker.value == _binding(subscription)
+    )
+
+
+async def is_address_verified(session: AsyncSession, subscription: PowerSubscription) -> bool:
+    """Require a matching confirmation; older writers advance revision without this proof."""
+    if subscription.provider is not PowerProvider.DTEK:
+        return False
+    marker = await session.get(RuntimeSetting, binding_key(subscription.user_id))
+    return _matches(marker, subscription)
+
+
+def decode(value: object, user_id: str, *, allow_address_groups: bool = False) -> PowerSubscription:
     common = {"version", "provider", "group", "revision"}
     notification_fields = {
         "enabled",
@@ -44,6 +82,8 @@ def decode(value: object, user_id: str) -> PowerSubscription:
     provider = PowerProvider(value["provider"])
     if provider not in SUPPORTED:
         raise ValueError("unsupported_power_map_provider")
+    if value["group"] not in GROUPS and (value["version"] != 2 or not allow_address_groups):
+        raise ValueError("invalid_power_group")
     if value["version"] == 2:
         if any(
             type(value[key]) is not bool
@@ -86,7 +126,9 @@ class PostgresPowerMapPreferences:
             row = await session.get(RuntimeSetting, preference_key(str(identifier)))
             if row is None:
                 return None
-            result = decode(row.value, str(identifier))
+            result = decode(row.value, str(identifier), allow_address_groups=True)
+            if row.value["version"] == 2 and await is_address_verified(session, result):
+                result = replace(result, address_verified=True)
             if initialize_legacy_reminders and row.value["version"] == 1:
                 # Dormant defaults only: no persistence and master remains OFF.
                 # Explicit confirmation is still required before any delivery.
@@ -109,6 +151,7 @@ class PostgresPowerMapPreferences:
         restoration_enabled: bool = False,
         outage_lead: int = 10,
         restoration_lead: int = 10,
+        address_verified: bool | None = None,
     ) -> PowerSubscription:
         if (
             type(actor) is not int
@@ -121,6 +164,8 @@ class PostgresPowerMapPreferences:
             raise ValueError("invalid_power_map_selection")
         if any(type(flag) is not bool for flag in (enabled, outage_enabled, restoration_enabled)):
             raise ValueError("invalid_power_map_preference")
+        if address_verified is not None and type(address_verified) is not bool:
+            raise ValueError("invalid_power_address_binding")
         validate_lead(outage_lead)
         validate_lead(restoration_lead)
         async with self._factory() as session, session.begin():
@@ -131,9 +176,25 @@ class PostgresPowerMapPreferences:
                 raise ValueError("power_account_missing")
             key, user_id = preference_key(str(identifier)), str(identifier)
             row = await session.get(RuntimeSetting, key, with_for_update=True)
-            current = decode(row.value, user_id) if row is not None else None
+            current = (
+                decode(row.value, user_id, allow_address_groups=True) if row is not None else None
+            )
             if (current.revision if current else None) != expected_revision:
                 raise ValueError("power_configuration_changed")
+            # Keep the existing wire format readable by the rollback image.
+            # Save confirmation and selection atomically under the same user lock.
+            marker = await session.get(RuntimeSetting, binding_key(user_id), with_for_update=True)
+            if address_verified is None:
+                address_verified = (
+                    current is not None
+                    and row is not None
+                    and row.value["version"] == 2
+                    and current.provider is provider
+                    and current.group_id == group
+                    and _matches(marker, current)
+                )
+            if group not in GROUPS and not address_verified:
+                raise ValueError("invalid_power_address_binding")
             revision = current.revision + 1 if current else 1
             result = PowerSubscription(
                 user_id,
@@ -145,7 +206,20 @@ class PostgresPowerMapPreferences:
                 outage_lead,
                 restoration_lead,
                 revision=revision,
+                address_verified=address_verified,
             )
+            if result.address_verified:
+                binding = _binding(result)
+                if marker is None:
+                    session.add(
+                        RuntimeSetting(
+                            key=binding_key(user_id), value=binding, updated_by="power-map-user"
+                        )
+                    )
+                else:
+                    marker.value, marker.updated_at = binding, datetime.now(UTC)
+            elif marker is not None:
+                await session.delete(marker)
             value = {
                 "version": 2,
                 "provider": result.provider.value,

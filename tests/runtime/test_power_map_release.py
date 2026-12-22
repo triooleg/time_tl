@@ -441,3 +441,16 @@ def test_historical_schema1_keeps_head9_meaning_but_cannot_be_relabelled_current
     old["migration_head"] = "0015_alert_history"
     with pytest.raises(RuntimeContractError):
         module._parse(json.dumps(old).encode())
+
+
+@pytest.mark.parametrize("role", ["bot", "map-planner", "sender-worker"])
+def test_address_requires_bound_files_and_is_bot_only(monkeypatch, role):
+    value = manifest()
+    value["capabilities"]["address_lookup"] = True
+    for name in module._ADDRESS_FILES:
+        value["installed_files"][name] = hashlib.sha256(name.encode()).hexdigest()
+    kwargs, _, _ = prepare(monkeypatch, value)
+    authority = module.verify_feature_scope(
+        role, settings(role, power_address_lookup_enabled=True), production_manifest=BASE, **kwargs
+    )
+    assert authority.enabled("address_lookup") is (role == "bot")

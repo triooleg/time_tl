@@ -33,6 +33,7 @@ from .base import (
     utc_now,
 )
 
+_PAGE: ContextVar[tuple[int, int, int, int, bool] | None] = ContextVar("energy_page", default=None)
 _PRIVATE_QUERY: ContextVar[bool] = ContextVar("energy_private_query", default=False)
 
 
@@ -116,6 +117,16 @@ class AlertsEnergyApiClient:
                     if len(payload) + len(chunk) > MAX_API_BYTES:
                         raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE)
                     payload.extend(chunk)
+                h = response.headers
+                if any(key.startswith("x-pagination-") for key in h):
+                    fields = [h.get("x-pagination-" + key, "") for key in (
+                        "page", "page-size", "total", "total-pages",
+                    )]
+                    more = h.get("x-pagination-has-next", "").lower()
+                    if more not in {"true", "false"} or not all(v.isdecimal() for v in fields):
+                        raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE)
+                    page, size, total, pages = map(int, fields)
+                    _PAGE.set((page, size, total, pages, more == "true"))
                 return parse_api_json(bytes(payload))
         except httpx.TimeoutException:
             raise PowerFetchError(PowerFetchErrorCode.TIMEOUT) from None
@@ -123,6 +134,46 @@ class AlertsEnergyApiClient:
             raise PowerFetchError(PowerFetchErrorCode.CONNECTION_ERROR) from None
         except (ValueError, RecursionError):
             raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE) from None
+
+    async def collection(
+        self, path: str, *, limit: int, params: Mapping[str, str] | None = None,
+        field: str | None = None,
+    ) -> object:
+        """Admit each page separately, rejecting partial or inconsistent snapshots."""
+        result: list[object] = []
+        expected = None
+        for index in range(1, 155):
+            token = _PAGE.set(None)
+            try:
+                query = params if index == 1 else dict(params or {}, page=str(index))
+                data = await self._get(path, params=query)
+                meta = _PAGE.get()
+            finally:
+                _PAGE.reset(token)
+            if field is not None:
+                if type(data) is not dict or set(data) != {field}:
+                    break
+                data = data[field]
+            if meta is None and index == 1:
+                if type(data) is list and len(data) == 10:
+                    break  # A full first page without navigation could be truncated.
+                return {field: data} if field else data
+            if meta is None or type(data) is not list:
+                break
+            page, size, total, pages, more = meta
+            if (
+                page != index or size != 10 or total > limit
+                or pages != (total + size - 1) // size
+                or more != (page < pages)
+                or (expected is not None and total != expected)
+                or len(data) != min(size, total - len(result))
+            ):
+                break
+            expected = total
+            result.extend(data)
+            if not more:
+                return {field: result} if field else result
+        raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE)
 
     async def check_access(self) -> bool:
         """Explicit quota-consuming diagnostic; never implicitly called by fetch."""
@@ -166,7 +217,9 @@ class AlertsEnergyApiProvider(AlertsEnergyApiClient):
             return replace(result, source_kind=PowerSourceKind.ALERTS_ENERGY_API)
         async with self._lock:
             await self.supplier_registry()
-            value = await self._get(f"source-registry/areas/{self._area}/shutdowns")
+            value = await self.collection(
+                f"source-registry/areas/{self._area}/shutdowns", limit=1536
+            )
             try:
                 return normalize_api_schedules(
                     value, provider=self.provider_id, area_slug=self._area,

@@ -1,4 +1,4 @@
-"""Documented whole-region fetches: one overview, one request per region."""
+"""Documented whole-region fetches: collect every page within the shared budget."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ class AlertsEnergyMapApi:
         self._client, self._clock, self._ttl = client, clock, stale_after_seconds
 
     async def overview(self) -> tuple[MapArea, ...]:
-        value = await self._client._get("source-registry/areas/overview")
+        value = await self._client.collection("source-registry/areas/overview", limit=64)
         try:
             if type(value) is not list or not 1 <= len(value) <= 64:
                 raise ValueError("invalid_power_map_overview")
@@ -36,7 +36,9 @@ class AlertsEnergyMapApi:
     async def region(self, area: MapArea) -> RegionMap:
         if type(area) is not MapArea:
             raise ValueError("invalid_power_map_area")
-        value = await self._client._get(f"source-registry/areas/{area.slug}/shutdowns")
+        value = await self._client.collection(
+            f"source-registry/areas/{area.slug}/shutdowns", limit=1536
+        )
         try:
             if type(value) is not list:
                 raise ValueError("invalid_power_map_rows")

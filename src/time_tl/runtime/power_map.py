@@ -37,15 +37,23 @@ class PowerMapScheduleReader:
             raise ValueError("invalid_power_map_reader_ttl")
         self._repository, self._ttl = repository, ttl
 
-    async def read_schedule(self, provider: PowerProvider, group_id: str, day: date, *,
-                            schedule_type: ScheduleKind, now: datetime,
-                            display_only: bool = False) -> PowerScheduleView:
-        validate_group(group_id)
+    async def read_schedule(
+        self,
+        provider: PowerProvider,
+        group_id: str,
+        day: date,
+        *,
+        schedule_type: ScheduleKind,
+        now: datetime,
+        display_only: bool = False,
+        address_verified: bool = False,
+    ) -> PowerScheduleView:
+        validate_group(group_id, provider)
         aware(now)
         if not isinstance(provider, PowerProvider) or type(day) is not date \
                 or not isinstance(schedule_type, ScheduleKind):
             raise ValueError("invalid_power_map_schedule_request")
-        if requires_address_schedule(provider, day):
+        if requires_address_schedule(provider, day) and address_verified is not True:
             return PowerScheduleView(
                 provider, group_id, SourceStatus.UNAVAILABLE, None, None, None,
                 error_code="MAP_ADDRESS_SCHEDULE_REQUIRED",

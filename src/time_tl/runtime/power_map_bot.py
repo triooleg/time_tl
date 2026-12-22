@@ -35,6 +35,10 @@ class PostgresMapPowerBotPort:
         )
         self.address_port: Any | None = None
 
+    @property
+    def supports_address_binding(self) -> bool:
+        return self.address_port is not None
+
     async def subscription(self, actor: int) -> PowerSubscription | None:
         return await self._preferences.get(
             actor, initialize_legacy_reminders=self.notifications_enabled
@@ -52,7 +56,10 @@ class PostgresMapPowerBotPort:
         outage_lead: int,
         restoration_lead: int,
         expected_revision: int | None,
+        address_verified: bool | None = None,
     ) -> PowerSubscription:
+        if address_verified and not self.supports_address_binding:
+            raise ValueError("address_lookup_disabled")
         # API map selections never enter the official notification store/outbox.
         if any(type(flag) is not bool for flag in (enabled, outage_enabled, restoration_enabled)):
             raise ValueError("invalid_power_map_preference")
@@ -63,6 +70,7 @@ class PostgresMapPowerBotPort:
             provider,
             group_id,
             expected_revision=expected_revision,
+            address_verified=address_verified,
             enabled=enabled,
             outage_enabled=outage_enabled,
             restoration_enabled=restoration_enabled,
@@ -76,7 +84,7 @@ class PostgresMapPowerBotPort:
             raise ValueError("power_subscription_missing")
         return await self._reader.read_schedule(
             value.provider, value.group_id, day, schedule_type=kind, now=datetime.now(UTC),
-            display_only=True,
+            display_only=True, address_verified=value.address_verified,
         )
 
     async def location_seed(self, actor: int) -> PowerLocationSeed | None:

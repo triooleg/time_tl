@@ -85,7 +85,7 @@ def _subscribers(rows: Sequence[Mapping[str, Any]]) -> tuple[CoverageSubscriber,
         power = None
         if row["power_preference_key"] is not None:
             try:
-                preference = decode(row["power_preference"], key)
+                preference = decode(row["power_preference"], key, allow_address_groups=True)
                 power = CoveragePowerSelection(
                     preference.provider, preference.group_id, preference.enabled
                 )

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -16,7 +18,13 @@ from time_tl.domain.power_outages.address import (
     public_text,
 )
 from time_tl.domain.power_outages.location import PowerLocationSeed
-from time_tl.domain.power_outages.models import PowerProvider, validate_group
+from time_tl.domain.power_outages.models import (
+    PowerProvider,
+    aware,
+    requires_address_schedule,
+    validate_group,
+)
+from time_tl.domain.power_outages.normalization import KYIV
 
 from .alerts_energy_api import AlertsEnergyApiClient
 from .alerts_energy_api_normalizer import KNOWN_BINDINGS, parse_api_json
@@ -137,7 +145,9 @@ class AlertsEnergyAddressDirectory:
                 seed.katottg, seed.label, seed.katottg, seed.catalog_version, seed.katottg,
             ),))
         query = _query(q, 20)
-        value = await self._client._get("atus/settlement-search", params={"q": query})
+        value = await self._client.collection(
+            "atus/settlement-search", limit=100, params={"q": query}
+        )
         try:
             choices = []
             for row in _list(value, 100):
@@ -158,7 +168,7 @@ class AlertsEnergyAddressDirectory:
         query = _query(q, 80)
         if settlement.area_slug not in SUPPORTED_AREAS:
             return ()
-        value = await self._client._get("address-directory/street-search", params={
+        value = await self._client.collection("address-directory/street-search", limit=20, params={
             "katottg": settlement.katottg, "q": query,
         })
         try:
@@ -171,9 +181,19 @@ class AlertsEnergyAddressDirectory:
         except (ValueError, TypeError, KeyError):
             raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE) from None
 
+    def house_by_number(self, street: StreetChoice, number: str, building: str) -> HouseChoice:
+        """Resolve the typed number directly via queues; never enumerate the whole street."""
+        self._require(street)
+        public_text(number, maximum=40)
+        public_text(building, maximum=40, empty=True)
+        value = json.dumps([number, building], ensure_ascii=False, separators=(",", ":"))
+        return self._remember((HouseChoice(value, number, building, number, street),))[0]
+
     async def houses(self, street: StreetChoice) -> tuple[HouseChoice, ...]:
         self._require(street)
-        value = await self._client._get(f"address-directory/streets/{street.street_id}/houses")
+        value = await self._client.collection(
+            f"address-directory/streets/{street.street_id}/houses", limit=512
+        )
         try:
             choices = []
             for row in _list(value, 512):
@@ -201,8 +221,8 @@ class AlertsEnergyAddressDirectory:
             raise ValueError("power_address_selection_mismatch")
         if settlement.area_slug not in SUPPORTED_AREAS:
             return ()
-        suppliers = await self._client._get(
-            f"source-registry/areas/{settlement.area_slug}/suppliers",
+        suppliers = await self._client.collection(
+            f"source-registry/areas/{settlement.area_slug}/suppliers", limit=128,
         )
         try:
             supplier_map: dict[str, PowerProvider] = {}
@@ -219,8 +239,8 @@ class AlertsEnergyAddressDirectory:
                 return ()
         except (ValueError, TypeError, KeyError):
             raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE) from None
-        value = await self._client._get(
-            f"address-directory/streets/{street.street_id}/queues",
+        value = await self._client.collection(
+            f"address-directory/streets/{street.street_id}/queues", limit=64, field="assignments",
             params={"house": house.number, "building": house.building},
         )
         try:
@@ -228,16 +248,33 @@ class AlertsEnergyAddressDirectory:
                 raise ValueError("invalid_power_address_assignments")
             choices = []
             for row in _list(value["assignments"], 64):
-                if type(row) is not dict or set(row) != {
-                    "id", "supplier_slug", "supplier_name", "queue",
-                }:
+                required = {"id", "supplier_slug", "supplier_name", "queue"}
+                metadata = {"power_line", "source", "verified_at"}
+                if type(row) is not dict or set(row) not in (required, required | metadata):
                     raise ValueError("invalid_power_address_assignment")
                 matched_provider = supplier_map.get(row["supplier_slug"])
                 if matched_provider is None:
                     continue
-                group = validate_group(row["queue"])
-                choices.append(AssignmentChoice(row["id"], matched_provider, group,
-                                                f"{matched_provider.label} · {group}"))
+                group = validate_group(row["queue"], matched_provider)
+                label = f"{matched_provider.label} · {group}"
+                verified = False
+                if "source" in row and matched_provider is PowerProvider.DTEK:
+                    if row["source"] != "operator_address_lookup" or not row["verified_at"]:
+                        continue
+                    stamp = aware(datetime.fromisoformat(public_text(row["verified_at"])))
+                    if stamp > aware(self._client._clock()) or not requires_address_schedule(
+                        matched_provider, stamp.astimezone(KYIV).date()
+                    ):
+                        continue
+                    verified = True
+                    line = row.get("power_line")
+                    if line:
+                        if not re.fullmatch(r"Лінія [1-9][0-9]?", public_text(line)):
+                            continue
+                        label = f"ДТЕК · {line} · {group}"
+                choices.append(AssignmentChoice(
+                    row["id"], matched_provider, group, label, operator_verified=verified,
+                ))
             return self._remember(_dedupe(choices, lambda item: item.assignment_id))
         except (ValueError, TypeError, KeyError):
             raise PowerFetchError(PowerFetchErrorCode.INVALID_RESPONSE) from None

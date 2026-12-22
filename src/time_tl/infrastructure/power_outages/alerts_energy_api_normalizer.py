@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from time_tl.domain.power_outages.models import (
+    DTEK_ADDRESS_GROUPS,
     GROUPS,
     PowerDaySchedule,
     PowerInterval,
@@ -265,7 +266,9 @@ def normalize_cached_api_day(
 ) -> PowerDaySchedule:
     """Project one verified cache record, optionally retaining the published plan for display."""
     validate_binding(provider, area_slug, row["initiator"])
-    if row["queue"] not in GROUPS:
+    if row["queue"] not in GROUPS and not (
+        provider is PowerProvider.DTEK and row["queue"] in DTEK_ADDRESS_GROUPS
+    ):
         raise ValueError("unknown_api_group")
     fetched = aware(fetched_at)
     offset = (day - fetched.astimezone(KYIV).date()).days
@@ -296,15 +299,18 @@ def normalize_api_schedules(
         raise ValueError("invalid_api_ttl")
     if type(value) is not list or not 1 <= len(value) <= 1536:
         raise ValueError("invalid_api_rows")
+    groups = GROUPS
+    if provider is PowerProvider.DTEK and fetched.astimezone(KYIV).date() >= date(2026, 11, 28):
+        groups = DTEK_ADDRESS_GROUPS
     rows = []
     for row in value:
         if type(row) is not dict or type(row.get("initiator")) is not str:
             raise ValueError("invalid_api_row")
         if row["initiator"] == supplier_key:
-            if type(row.get("queue")) is not str or row["queue"] not in GROUPS:
+            if type(row.get("queue")) is not str or row["queue"] not in groups:
                 raise ValueError("unknown_api_group")
             rows.append(row)
-    if len(rows) != len(GROUPS) or {row.get("queue") for row in rows} != set(GROUPS):
+    if len(rows) != len(groups) or {row.get("queue") for row in rows} != set(groups):
         raise ValueError("incomplete_api_groups")
     dates = fetched.astimezone(KYIV).date()
     days: list[PowerDaySchedule] = []

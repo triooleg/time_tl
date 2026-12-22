@@ -47,6 +47,8 @@ def reject_sensitive_generic_settings(keys: Any) -> None:
         if normalized.startswith(
             (
                 "power_api_user_pref:",
+                "power_api_address_binding:",
+                "power_api_status_state:",
                 "power_api_reminder_state:",
                 "power_api_emergency_state:",
                 "weather_",

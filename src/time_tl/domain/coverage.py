@@ -59,7 +59,7 @@ class CoveragePowerSelection:
             or type(self.notifications_enabled) is not bool
         ):
             raise ValueError("invalid_coverage_power_selection")
-        validate_group(self.group_id)
+        validate_group(self.group_id, self.provider)
 
 
 @dataclass(frozen=True, repr=False)

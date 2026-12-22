@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -57,7 +57,13 @@ from time_tl.runtime.power_map import PowerMapScheduleReader
 
 from .models import OutboxMessage, RuntimeSetting, User
 from .power_map import REGION_PREFIX, PostgresPowerMapRepository, PowerMapView
-from .power_map_preferences import PREFIX, decode, preference_key
+from .power_map_preferences import (
+    PREFIX,
+    binding_key,
+    decode,
+    is_address_verified,
+    preference_key,
+)
 
 CHANGED = "POWER_MAP_SCHEDULE_CHANGED"
 EMERGENCY_STARTED = "POWER_MAP_EMERGENCY_STARTED"
@@ -165,17 +171,20 @@ def _payload(payload: object, event_type: str) -> dict[str, Any]:
         raise ValueError("unsupported_map_notification_provider")
     _stamp(payload["valid_until"])
     if event_type == STATUS_CHANGED:
-        validate_group(payload["group"])
+        validate_group(payload["group"], provider)
         if type(payload["status"]) is not str or payload["status"] not in STATUSES:
             raise ValueError("invalid_map_status")
-        if type(payload["status_day"]) is not str or date.fromisoformat(payload["status_day"]).isoformat() != payload["status_day"]:
+        if (
+            type(payload["status_day"]) is not str
+            or date.fromisoformat(payload["status_day"]).isoformat() != payload["status_day"]
+        ):
             raise ValueError("invalid_map_status_day")
         transition = _stamp(payload["transition_at"])
         if not transition < _stamp(payload["valid_until"]) <= transition + timedelta(minutes=10):
             raise ValueError("invalid_map_status_deadline")
         return payload
     if event_type in EMERGENCY_EVENTS:
-        validate_group(payload["group"])
+        validate_group(payload["group"], provider)
         transition = _stamp(payload["transition_at"])
         if not transition < _stamp(payload["valid_until"]) <= transition + timedelta(minutes=10):
             raise ValueError("invalid_map_emergency_deadline")
@@ -290,10 +299,14 @@ async def _context(
     )
     if pref is None:
         return None
-    subscription = decode(pref.value, str(user_id))
+    subscription = decode(pref.value, str(user_id), allow_address_groups=True)
     today = aware(now).astimezone(KYIV).date()
-    if not subscription.enabled or requires_address_schedule(subscription.provider, today):
+    if not subscription.enabled:
         return None
+    if requires_address_schedule(subscription.provider, today):
+        if not await is_address_verified(session, subscription):
+            return None
+        subscription = replace(subscription, address_verified=True)
     # Follow cache publisher order: credential before region. No encrypted value
     # is loaded or included in diagnostics/payloads.
     query = select(RuntimeSetting.value["revision"], RuntimeSetting.value["check_status"]).where(
@@ -323,6 +336,7 @@ async def _context(
                 subscription.group_id,
                 today + timedelta(days=offset),
                 schedule_type=ScheduleKind.CONFIRMED_DAY,
+                address_verified=subscription.address_verified,
                 now=now,
             )
             for offset in (-1, 0, 1)
@@ -335,6 +349,7 @@ async def _context(
         schedule_type=ScheduleKind.CONFIRMED_DAY,
         now=now,
         display_only=True,
+        address_verified=subscription.address_verified,
     )
     return _Context(user, subscription, views, view, credential[0], ttl, emergency_view)
 
@@ -442,7 +457,7 @@ def _emergency_observation(context: _Context, now: datetime) -> tuple[bool, date
 
 def _emergency_identity(context: _Context) -> list[str]:
     sub = context.subscription
-    return [sub.provider.value, sub.group_id]
+    return [sub.provider.value, sub.group_id] + (["address"] if sub.address_verified else [])
 
 
 def _status_observations(context: _Context, now: datetime) -> dict[str, tuple[str, datetime]]:
@@ -453,8 +468,14 @@ def _status_observations(context: _Context, now: datetime) -> dict[str, tuple[st
             or not 0 <= (aware(now) - aware(data.fetched_at)).total_seconds() <= context.ttl):
         return {}
     slug, supplier = KNOWN_BINDINGS[context.subscription.provider]
-    row = next((item for item in data.to_wire()["rows"]
-                if item["initiator"] == supplier and item["queue"] == context.subscription.group_id), None)
+    row = next(
+        (
+            item
+            for item in data.to_wire()["rows"]
+            if item["initiator"] == supplier and item["queue"] == context.subscription.group_id
+        ),
+        None,
+    )
     if row is None:
         return {}
     today = aware(now).astimezone(KYIV).date()
@@ -500,9 +521,11 @@ def _read_status_state(row: RuntimeSetting | None, context: _Context) -> dict[st
     return dict(days)
 
 
-async def _plan_status_changes(session: AsyncSession, context: _Context, now: datetime) -> list[tuple[str, str, dict[str, Any]]]:
+async def _plan_status_changes(
+    session: AsyncSession, context: _Context, now: datetime
+) -> list[tuple[str, str, dict[str, Any]]]:
     observed = _status_observations(context, now)
-    if not observed:
+    if not observed or context.map_view.data is None:
         return []
     key = STATUS_STATE_PREFIX + str(context.user.id)
     row = await session.get(RuntimeSetting, key, with_for_update=True)
@@ -521,8 +544,12 @@ async def _plan_status_changes(session: AsyncSession, context: _Context, now: da
                 continue
         changed = old is not None and status != old["status"]
         transition = now if changed or old is None else _stamp(old["transition_at"])
-        days[day] = {"status": status, "checked_at": checked.isoformat(), "fetched_at": fetched.isoformat(),
-                     "transition_at": transition.isoformat()}
+        days[day] = {
+            "status": status,
+            "checked_at": checked.isoformat(),
+            "fetched_at": fetched.isoformat(),
+            "transition_at": transition.isoformat(),
+        }
         if changed and _event_allowed(context.subscription, STATUS_CHANGED):
             deadline = min(now + timedelta(minutes=10), day_bounds(date.fromisoformat(day))[1])
             if deadline <= now:
@@ -678,20 +705,21 @@ async def map_delivery_policy(
         if lock and expected_recipient is None:
             return "REJECTED"
         if row.event_type == STATUS_CHANGED:
-            day = date.fromisoformat(value["status_day"])
+            status_day = date.fromisoformat(value["status_day"])
             observed = _status_observations(context, clock).get(value["status_day"])
             state = _read_status_state(
                 await session.get(RuntimeSetting, STATUS_STATE_PREFIX + str(identifier)), context
             ).get(value["status_day"])
             transition = _stamp(value["transition_at"])
-            if (observed is None or state is None or clock < transition
+            if (observed is None or state is None or context.map_view.data is None
+                    or clock < transition
                     or observed[0] != value["status"] or state["status"] != value["status"]
                     or _stamp(state["transition_at"]) != transition
                     or observed[1] < _stamp(state["checked_at"])
                     or aware(context.map_view.data.fetched_at)
                     < _stamp(state.get("fetched_at", state["checked_at"]))):
                 return "REJECTED"
-            dates = {day}
+            dates = {status_day}
         elif row.event_type in EMERGENCY_EVENTS:
             current = _emergency_observation(context, clock)
             state = _read_emergency_state(
@@ -733,14 +761,14 @@ async def map_delivery_policy(
             dates = {day.local_date}
         else:
             event = MapPowerReminder.from_wire(value["event"])
-            current = plan_map_reminders(
+            candidates = plan_map_reminders(
                 context.views,
                 clock,
                 outage_lead_minutes=sub.outage_lead_minutes,
                 restoration_lead_minutes=sub.restoration_lead_minutes,
                 stale_after_seconds=stale_after_seconds,
             )
-            if not any(_same_claims(event, item) for item in current):
+            if not any(_same_claims(event, item) for item in candidates):
                 return "REJECTED"
             # Recompute exactly the stored claims' evidence. Candidate evidence
             # may contain newly available next-day detail which this queued
@@ -783,11 +811,18 @@ async def disable_map_for_failed_recipient(
         )
         if pref is None:
             return
-        sub = decode(pref.value, str(identifier))
+        sub = decode(pref.value, str(identifier), allow_address_groups=True)
         if sub.revision != value["preference_revision"] or not sub.enabled:
             return
         if sub.revision >= 2**31 - 1 or pref.value["version"] != 2:
             return
+        if await is_address_verified(session, sub):
+            marker = await session.get(
+                RuntimeSetting, binding_key(str(identifier)), with_for_update=True
+            )
+            if marker is not None:
+                marker.value = {**marker.value, "revision": sub.revision + 1}
+                marker.updated_at = aware(now)
         pref.value = {**pref.value, "enabled": False, "revision": sub.revision + 1}
         pref.updated_at = aware(now)
     except (KeyError, ValueError, TypeError, RecursionError):

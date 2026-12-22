@@ -239,7 +239,7 @@ async def test_telegram_shows_selected_group_from_dynamic_cache(monkeypatch, loc
     port = PostgresMapPowerBotPort(None)
     monkeypatch.setattr(
         port, "subscription", AsyncMock(return_value=SimpleNamespace(
-            provider=PowerProvider.DTEK, group_id="6.1",
+            provider=PowerProvider.DTEK, group_id="6.1", address_verified=False,
         )),
     )
     card = await PowerUx(port, clock=lambda: NOW).schedule(1, DAY, ScheduleKind.CONFIRMED_DAY)
@@ -310,3 +310,32 @@ async def test_explicit_failed_region_status_cannot_be_overridden_by_payload(sta
     repository.view = replace(repository.view, source_status=status)
     result = await read(repository)
     assert result.source_status is status and result.schedule is None
+
+
+@pytest.mark.parametrize("display", [False, True])
+async def test_verified_dtek_eighteen_queue_snapshot(display):
+    from time_tl.domain.power_outages.models import DTEK_ADDRESS_GROUPS
+
+    now = datetime(2026, 12, 22, 12, tzinfo=UTC)
+    day = now.date()
+    value = [dict(rows()[0], queue=g, today_date="2026-12-22", tomorrow_date="2026-12-23",
+                  today_checked_at=now.isoformat(), tomorrow_checked_at=now.isoformat(),
+                  updated=now.isoformat()) for g in DTEK_ADDRESS_GROUPS]
+    repository = Repository()
+    value.append(dict(value[0], initiator="dnipropetrovska_oblast_uz",
+                      today_intervals=[{"start": 1110, "end": 1320, "kind": "shutdown"}]))
+    data = RegionMap(AREA, tuple(value), now)
+    repository.view = replace(repository.view, data=data, last_success_at=now)
+    reader = PowerMapScheduleReader(repository)
+    result = await reader.read_schedule(
+        PowerProvider.DTEK, "18.1", day, schedule_type=ScheduleKind.CONFIRMED_DAY,
+        now=now, address_verified=True, display_only=display,
+    )
+    assert result.source_status is SourceStatus.FRESH
+    assert result.schedule.group_id == "18.1"
+    repository.view = replace(repository.view, data=RegionMap(AREA, tuple(value[1:]), now))
+    partial = await reader.read_schedule(
+        PowerProvider.DTEK, "18.1", day, schedule_type=ScheduleKind.CONFIRMED_DAY,
+        now=now, address_verified=True,
+    )
+    assert partial.schedule is None

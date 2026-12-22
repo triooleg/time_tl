@@ -61,7 +61,7 @@ class MapPowerReminder:
     schedule_hashes: tuple[tuple[str, str], ...]
 
     def __post_init__(self) -> None:
-        validate_group(self.group_id)
+        validate_group(self.group_id, self.provider)
         if (
             not isinstance(self.provider, PowerProvider)
             or self.provider not in SUPPORTED_PROVIDERS
@@ -226,7 +226,7 @@ def usable_map_day(
         raise ValueError("invalid_map_reminder_ttl")
     if not isinstance(view, PowerScheduleView):
         raise ValueError("invalid_map_reminder_view")
-    validate_group(view.group_id)
+    validate_group(view.group_id, view.provider)
     if view.provider not in SUPPORTED_PROVIDERS:
         return None
     day = view.schedule

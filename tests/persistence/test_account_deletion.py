@@ -157,6 +157,8 @@ async def test_delete_account_is_isolated_type_aware_and_removes_all_outbox_stat
     private_keys = set(next(iter(preference_sql.params.values())))
     assert private_keys == {
         "power_api_user_pref:" + str(target.id),
+        "power_api_address_binding:" + str(target.id),
+        "power_api_status_state:" + str(target.id),
         "power_api_reminder_state:" + str(target.id),
         "power_api_emergency_state:" + str(target.id),
     }

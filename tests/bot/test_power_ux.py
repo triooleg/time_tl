@@ -993,3 +993,31 @@ async def test_late_manual_route_response_cannot_overwrite_new_address_screen():
     assert texts == ["synthetic-new-address-screen"]
     assert not ux._drafts and not port.saved
     await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_verified_address_settings_do_not_authorize_manual_rebinding():
+    port = FakePowerPort()
+    port.supports_address_binding = True
+    ux = PowerUx(port, clock=lambda: NOW.replace(month=12), address_lookup_enabled=True)
+    old = PowerSubscription("1", PowerProvider.DTEK, "6.1")
+    port.subscriptions[1] = old
+    for view in (await ux.home(1), await ux.settings(1), await ux.provider(1, PowerProvider.DTEK)):
+        assert "pa:start" in callbacks(view)
+        assert not any(data.startswith(("pw:save:", "pw:group:")) for data in callbacks(view))
+    port.subscriptions[1] = replace(old, group_id="18.1", address_verified=True)
+    assert "Група за адресою: 18.1" in (await ux.home(1)).text
+    assert "група за адресою 18.1" in (await ux.settings(1)).text
+    handle = ux._drafts[1].handle
+    assert "pa:start" in callbacks(ux.group(1, handle, "2.1"))
+    with pytest.raises(ValueError):
+        await ux.confirm(1, handle)
+    assert not port.saved
+    port.save = AsyncMock()
+    await ux.settings(1)
+    handle = ux._drafts[1].handle
+    ux.toggle(1, handle, "enabled")
+    await ux.confirm(1, handle)
+    assert port.save.await_args.args == (1, PowerProvider.DTEK, "18.1")
+    assert port.save.await_args.kwargs["enabled"]
+    assert "address_verified" not in port.save.await_args.kwargs

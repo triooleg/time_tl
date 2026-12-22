@@ -130,6 +130,11 @@ class PostgresPowerAddressPort:
     ) -> tuple[StreetChoice, ...]:
         return await (await self._current()).streets(seed, settlement, q)
 
+    async def house_by_number(
+        self, street: StreetChoice, number: str, building: str,
+    ) -> HouseChoice:
+        return (await self._current()).house_by_number(street, number, building)
+
     async def houses(self, street: StreetChoice) -> tuple[HouseChoice, ...]:
         return await (await self._current()).houses(street)
 

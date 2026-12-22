@@ -82,6 +82,27 @@ _REQUIRED_FILES = frozenset(
         "admin/settings.py",
     )
 )
+_ADDRESS_FILES = frozenset(
+    {
+        "time_tl/" + path
+        for path in (
+            "bot/power_address_service.py",
+            "bot/power_address_router.py",
+            "runtime/power_address.py",
+            "runtime/power_map.py",
+            "domain/power_outages/address.py",
+            "domain/power_outages/models.py",
+            "infrastructure/power_outages/address_directory.py",
+            "infrastructure/power_outages/alerts_energy_api.py",
+            "infrastructure/power_outages/budget_client.py",
+            "infrastructure/db/energy_api_budget.py",
+            "infrastructure/db/energy_api_credentials.py",
+            "infrastructure/db/power_coverage.py",
+            "infrastructure/power_outages/alerts_energy_api_normalizer.py",
+            "infrastructure/power_outages/map_api.py",
+        )
+    }
+)
 _MAX_FEATURE_BYTES = 32768
 
 
@@ -177,7 +198,10 @@ def _parse(payload: bytes) -> dict[str, Any]:
         type(caps) is not dict
         or set(caps) != CAPABILITIES
         or any(type(flag) is not bool for flag in caps.values())
-        or caps["address_lookup"]
+        or caps["address_lookup"] and (
+            version != 2 or not caps["bot_power_ui"] or type(files) is not dict
+            or not _ADDRESS_FILES <= files.keys()
+        )
         or caps["map_preferences"]
         and not caps["bot_power_ui"]
         or caps["map_dispatch"]

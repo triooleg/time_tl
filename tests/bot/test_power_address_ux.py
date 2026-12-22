@@ -571,3 +571,91 @@ async def test_address_only_house_never_replaces_existing_subscription(cross_mid
     assert not any(data.startswith("pa:save:") for data in callbacks(view))
     assert not ux._drafts and not port.saved
     assert port.subscriptions[1] is old
+
+
+async def test_binding_supported_only_for_confirmed_address_assignment():
+    port, directory = FakePowerPort(), Directory()
+    port.supports_address_binding = True
+    port.save = AsyncMock()
+    directory.assignments = AsyncMock(
+        return_value=(
+            AssignmentChoice("test-assignment", PowerProvider.DTEK, "18.1", "DTEK 18.1", True),
+        )
+    )
+    ux = PowerAddressUx(directory, port, clock=lambda: NOW.replace(month=12))
+    view = (await preview(ux))[-1]
+    assert "18.1" in view.text
+    port.save.assert_not_awaited()
+    handle = ux.handle(1)
+    result = await ux.confirm(1, handle)
+    assert "Група за адресою: 18.1" in result.text
+    assert port.save.await_args.args == (1, PowerProvider.DTEK, "18.1")
+    assert port.save.await_args.kwargs["address_verified"] is True
+    with pytest.raises(PowerAddressExpired):
+        await ux.confirm(1, handle)
+    port.save.assert_awaited_once()
+
+    directory.assignments = AsyncMock(
+        return_value=(AssignmentChoice("test-assignment", PowerProvider.CEK, "3.2", "CEK 3.2"),)
+    )
+    await preview(ux)
+    await ux.confirm(1, ux.handle(1))
+    assert "address_verified" not in port.save.await_args.kwargs
+
+
+async def test_address_binding_rechecks_port_and_rejects_legacy_group():
+    port, directory = FakePowerPort(), Directory()
+    port.supports_address_binding = True
+    ux = PowerAddressUx(directory, port, clock=lambda: NOW.replace(month=12))
+    directory.assignments = AsyncMock(
+        return_value=(AssignmentChoice("id", PowerProvider.DTEK, "6.2", "DTEK 6.2"),)
+    )
+    assert PowerProvider.DTEK.official_url in (await preview(ux))[-1].text
+    assert not ux._drafts and not port.saved
+    directory.assignments = AsyncMock(
+        return_value=(AssignmentChoice("id", PowerProvider.DTEK, "6.1", "DTEK 6.1", True),)
+    )
+    await preview(ux)
+    port.supports_address_binding = False
+    assert PowerProvider.DTEK.official_url in (await ux.confirm(1, ux.handle(1))).text
+    assert not ux._drafts and not port.saved
+
+
+@pytest.mark.parametrize(
+    "query, number, building",
+    [("1", "1", ""), ("12-А", "12-А", ""), ("25/3, Б", "25/3", "Б"), ("12, 2", "12", "2")],
+)
+async def test_house_by_number_skips_pagination_and_validates_before_lookup(
+    query, number, building
+):
+    directory, port = Directory(), FakePowerPort()
+    directory.houses = AsyncMock()
+    directory.house_by_number = AsyncMock(
+        side_effect=lambda st, n, b: HouseChoice("synthetic", n, b, "Тест", st)
+    )
+    ux = PowerAddressUx(directory, port, clock=lambda: NOW)
+    await ux.start(1)
+    await ux.search(1, ux.handle(1), "Тест")
+    await ux.pick(1, ux.handle(1), 0)
+    await ux.search(1, ux.handle(1), "Синтетична")
+    prompt = await ux.pick(1, ux.handle(1), 0)
+    ticket = ux.handle(1)
+    assert "Номер квартири не вказуйте" in prompt.text and ux.expects_text(1, ticket)
+    for bad in ("", "вул. Тест, 12", "12, кв. 13", "12, 2, 4", "12\n", "12345678"):
+        with pytest.raises(ValueError, match="invalid_address_query"):
+            await ux.search(1, ticket, bad)
+    directory.house_by_number.assert_not_awaited()
+    view = await ux.search(1, ticket, query)
+    directory.house_by_number.assert_awaited_once_with(ux._drafts[1].street, number, building)
+    directory.houses.assert_not_awaited()
+    assert number in view.rows[0][0].label
+    if building:
+        assert f"корпус {building}" in view.rows[0][0].label
+    assert "Перевірте номер" in view.text and not ux.expects_text(1, ux.handle(1))
+    with pytest.raises(PowerAddressExpired):
+        await ux.search(1, ticket, query)
+    await ux.pick(1, ux.handle(1), 0)
+    await ux.pick(1, ux.handle(1), 0)
+    assert not port.saved
+    await ux.confirm(1, ux.handle(1))
+    assert port.subscriptions[1].group_id == "3.2"

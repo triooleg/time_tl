@@ -12,6 +12,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from time_tl.domain.power_outages.models import (
+    DTEK_ADDRESS_GROUPS,
     GROUPS,
     LEADS,
     PowerInterval,
@@ -92,6 +93,7 @@ class _Draft:
     restoration_enabled: bool = True
     outage_lead: int = 10
     restoration_lead: int = 10
+    address_verified: bool = False
 
 
 class PowerUx:
@@ -192,7 +194,9 @@ class PowerUx:
             secrets.token_hex(6),
             aware(self.clock()) + timedelta(minutes=10),
             provider or (current.provider if current else self.supported_providers[0]),
-            current.group_id if current else GROUPS[0],
+            current.group_id
+            if current and (provider is None or current.group_id in GROUPS)
+            else GROUPS[0],
             current.revision if current else None,
             bool(current and current.enabled and self.notifications_available),
             current.outage_notifications_enabled
@@ -203,8 +207,17 @@ class PowerUx:
             else self.notifications_available,
             current.outage_lead_minutes if current else self.default_outage_lead,
             current.restoration_lead_minutes if current else self.default_restore_lead,
+            provider is None and current is not None and self._verified(current),
         )
         return self._put(actor, value)
+
+    def _verified(self, subscription: PowerSubscription) -> bool:
+        return (
+            subscription.provider is PowerProvider.DTEK
+            and subscription.address_verified is True
+            and subscription.group_id in DTEK_ADDRESS_GROUPS
+            and getattr(self.port, "supports_address_binding", False) is True
+        )
 
     async def home(self, actor: int) -> View:
         ticket = self._claim(actor)
@@ -222,17 +235,18 @@ class PowerUx:
                 else manual
             )
         local_day = aware(self.clock()).astimezone(KYIV).date()
-        if requires_address_schedule(current.provider, local_day):
-            notice = self._address_schedule_notice(current.provider)
+        if requires_address_schedule(current.provider, local_day) and not self._verified(current):
+            notice = self._address_prompt(current.provider)
             return replace(
                 notice,
                 rows=((Button("⚙️ Змінити оператора", "pw:setup"),),) + notice.rows,
             )
+        group_label = "Група за адресою" if self._verified(current) else "Група"
         today = local_day.isoformat()
         tomorrow = (local_day + timedelta(days=1)).isoformat()
         return View(
             "⚡ Електроенергія\n\n"
-            f"Оператор: {current.provider.label}\nГрупа: {current.group_id}\n"
+            f"Оператор: {current.provider.label}\n{group_label}: {current.group_id}\n"
             + (
                 f"🔔 Сповіщення: {'Увімкнено' if current.enabled else 'Вимкнено'}\n\n"
                 if self.notifications_available
@@ -303,16 +317,18 @@ class PowerUx:
         if not isinstance(provider, PowerProvider) or provider not in self.supported_providers:
             raise ValueError("power provider not available")
         if self.address_schedule_required(provider):
-            notice = self._address_schedule_notice(provider)
+            notice = self._address_prompt(provider)
             return replace(
                 notice,
-                rows=((Button("⬅️ Обрати іншого оператора", "pw:setup"),),) + HOME,
+                rows=((Button("⬅️ Обрати іншого оператора", "pw:setup"),),) + notice.rows,
             )
         draft = await self._begin(actor, provider)
         return self.groups(actor, draft.handle)
 
     def groups(self, actor: int, handle: str, page: int = 0) -> View:
         draft = self._draft(actor, handle)
+        if self.address_schedule_required(draft.provider) or draft.address_verified:
+            return self._address_prompt(draft.provider)
         if type(page) is not int or page not in (0, 1):
             raise ValueError("invalid power group page")
         groups = GROUPS[page * 6 : (page + 1) * 6]
@@ -331,7 +347,13 @@ class PowerUx:
         )
 
     def group(self, actor: int, handle: str, group: str) -> View:
-        draft = self._put(actor, replace(self._draft(actor, handle), group=validate_group(group)))
+        draft = self._draft(actor, handle)
+        if self.address_schedule_required(draft.provider) or draft.address_verified:
+            self.abandon(actor)
+            return self._address_prompt(draft.provider)
+        if group not in GROUPS:
+            raise ValueError("invalid_power_group")
+        draft = self._put(actor, replace(draft, group=validate_group(group, draft.provider)))
         if not self.notifications_available:
             return self.review(actor, handle)
         return View(
@@ -405,8 +427,9 @@ class PowerUx:
 
     def review(self, actor: int, handle: str) -> View:
         value = self._draft(actor, handle)
-        if self.address_schedule_required(value.provider):
-            return self._address_schedule_notice(value.provider)
+        if self.address_schedule_required(value.provider) and not value.address_verified:
+            return self._address_prompt(value.provider)
+        group = f"група за адресою {value.group}" if value.address_verified else value.group
         if not self.notifications_available:
             return View(
                 "⚡ Підтвердіть налаштування графіка\n\n"
@@ -422,7 +445,7 @@ class PowerUx:
             )
         return View(
             "🔔 СПОВІЩЕННЯ ПРО СВІТЛО\n\n"
-            f"⚡ {value.provider.label} · {value.group}\n"
+            f"⚡ {value.provider.label} · {group}\n"
             f"🔴 До відключення: {value.outage_lead} хв\n"
             f"🟢 До включення за графіком: {value.restoration_lead} хв\n"
             f"Сповіщення: {'увімкнено' if value.enabled else 'вимкнено'}\n"
@@ -463,8 +486,8 @@ class PowerUx:
         if value.provider not in self.supported_providers:
             raise ValueError("power provider not available")
         self.abandon(actor)  # A failed/conflicting write never leaves a reusable confirmation.
-        if self.address_schedule_required(value.provider):
-            return self._address_schedule_notice(value.provider)
+        if self.address_schedule_required(value.provider) and not value.address_verified:
+            return self._address_prompt(value.provider)
         await self.port.save(
             actor,
             value.provider,
@@ -563,10 +586,13 @@ class PowerUx:
             else f"⚡ Графік на {day_label}"
         )
         if value.error_code == "MAP_ADDRESS_SCHEDULE_REQUIRED":
-            return self._address_schedule_notice(value.provider)
+            return self._address_prompt(value.provider)
+        group_label = "група за адресою" if requires_address_schedule(
+            value.provider, selected
+        ) else "група"
         lines = [
             heading,
-            f"{selected:%d.%m.%Y} · група {value.group_id}\n{value.provider.label}",
+            f"{selected:%d.%m.%Y} · {group_label} {value.group_id}\n{value.provider.label}",
         ]
         schedule = value.schedule
         display: tuple[PowerInterval, ...] = ()
@@ -672,6 +698,19 @@ class PowerUx:
 
     def address_schedule_required(self, provider: PowerProvider) -> bool:
         return requires_address_schedule(provider, aware(self.clock()).astimezone(KYIV).date())
+
+    def _address_prompt(self, provider: PowerProvider) -> View:
+        if (
+            self.address_lookup_enabled
+            and getattr(self.port, "supports_address_binding", False) is True
+        ):
+            return View(
+                f"⚡ {provider.label}\n\n"
+                "Знайдіть свою групу за адресою. Оберіть населений пункт, вулицю й будинок. "
+                "Збережемо лише оператора та групу.",
+                ((Button("🏠 Знайти групу за адресою", "pa:start"),),) + HOME,
+            )
+        return self._address_schedule_notice(provider)
 
     @staticmethod
     def _address_schedule_notice(provider: PowerProvider) -> View:

@@ -87,7 +87,7 @@ async def test_explicit_runtime_capability_passes_exact_actor_and_custom_prefere
         restoration_enabled=False,
         outage_lead=17,
         restoration_lead=10,
-        expected_revision=4,
+        expected_revision=4, address_verified=None,
     )
 
 

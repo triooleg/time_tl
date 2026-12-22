@@ -48,7 +48,7 @@ async def test_notifications_retain_full_operator_without_expanding_area_demand(
     )
     for enabled in (True, False):
         row.value["enabled"] = enabled
-        session = SimpleNamespace(execute=AsyncMock(side_effect=[
+        session = SimpleNamespace(get=AsyncMock(return_value=None), execute=AsyncMock(side_effect=[
             SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [actor])),
             SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [row])),
         ]))

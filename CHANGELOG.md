@@ -6,6 +6,13 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post13 — candidate
+
+- Collect all Alerts Energy region pages under the shared request budget.
+- Confirm DTEK lines by settlement, street and house. Keep only the confirmed queue and revision in the subscription.
+- Support DTEK queues 1.1 through 18.1 for local schedules and reminders. Require a new address confirmation for legacy subscriptions.
+- Require signed address capability and scoped credentials before enabling the wizard.
+
 ## 0.2.5.post12
 
 - Resume teacher polling after restart and opt-in. Keep DTEK house schedules separate from group lookup.

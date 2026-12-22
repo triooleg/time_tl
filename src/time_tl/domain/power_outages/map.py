@@ -109,6 +109,21 @@ def _row(value: object, fetched: datetime) -> dict[str, object]:
     allowed = required | {prefix + suffix for prefix in ("today", "tomorrow") for suffix in (
         "_possible", "_checked_at", "_announcements", "_published_schedule",
     )}
+    # The railway operator also supplies minute intervals. Never use this alternate
+    # representation for a DTEK/CEK projection or let a malformed extension through.
+    if type(value) is dict and value.get("initiator") == "dnipropetrovska_oblast_uz":
+        for field in ("today_intervals", "tomorrow_intervals"):
+            allowed.add(field)
+            intervals = value.get(field, [])
+            if type(intervals) is not list or len(intervals) > 1440:
+                raise ValueError("invalid_power_map_intervals")
+            for item in intervals:
+                if (
+                    type(item) is not dict or set(item) != {"start", "end", "kind"}
+                    or item["kind"] != "shutdown" or type(item["start"]) is not int
+                    or type(item["end"]) is not int or not 0 <= item["start"] < item["end"] <= 1440
+                ):
+                    raise ValueError("invalid_power_map_interval")
     if type(value) is not dict or not required <= set(value) or set(value) - allowed:
         raise ValueError("invalid_power_map_row_schema")
     _text(value["initiator"])

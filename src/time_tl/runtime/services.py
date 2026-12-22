@@ -706,10 +706,19 @@ async def postgres_bot_dependencies(
     if settings.power_outages_enabled and settings.power_alerts_energy_api_enabled:
         from time_tl.runtime.power_map_bot import build_power_map_bot_port
 
+        if settings.power_address_lookup_enabled and settings.owner_alerts_fernet_key is None:
+            raise RuntimeContractError("address lookup requires the credential reader")
         power_port = build_power_map_bot_port(
             factory,
             settings.owner_alerts_fernet_key,
-            address_lookup_enabled=False,
+            address_lookup_enabled=settings.power_address_lookup_enabled
+            and (
+                settings.environment is not Environment.PRODUCTION
+                or (
+                    power_authority is not None
+                    and power_authority.enabled("address_lookup", power_feature_settings)
+                )
+            ),
             notifications_enabled=_map_preferences_enabled(settings, power_authority),
         )
     elif settings.power_outages_enabled:

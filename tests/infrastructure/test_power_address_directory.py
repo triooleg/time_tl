@@ -353,3 +353,38 @@ async def test_ancestor_categories_must_match_exact_known_administrative_levels(
     fixture = DirectoryFixture()
     fixture.settlements[0]["ancestors"][index]["category"] = category
     assert await fixture.directory.settlements(SEED, "Синтетичне") == ()
+
+
+async def test_dtek_multi_line_house_lookup_does_not_pick_first():
+    fixture = DirectoryFixture()
+    settlement, street, _ = await fixture.chain()
+    from datetime import UTC, datetime
+    fixture.client._clock = lambda: datetime(2026, 12, 23, tzinfo=UTC)
+    choice = fixture.directory.house_by_number(street, "10", "А")
+    source = fixture.assignments["assignments"][0]
+    fixture.assignments["assignments"] = [
+        dict(source, id=str(i), queue=g, source="operator_address_lookup",
+             power_line=f"Лінія {i}", verified_at="2026-12-22T09:10:00Z")
+        for i, g in enumerate(("17.1", "13.1", "3.1"), 1)
+    ]
+    results = await fixture.directory.assignments(SEED, settlement, street, choice)
+    assert [r.group_id for r in results] == ["17.1", "13.1", "3.1"]
+    assert "Лінія 2" in results[1].label
+
+
+@pytest.mark.parametrize("stamp", [None, "2026-11-01T01:00:00Z", "2099-12-01T01:00:00Z", "bad"])
+async def test_no_address_proof_from_unverified_records(stamp):
+    from datetime import UTC, datetime
+
+    fixture = DirectoryFixture()
+    fixture.client._clock = lambda: datetime(2026, 12, 23, tzinfo=UTC)
+    args = await fixture.chain()
+    row = fixture.assignments["assignments"][0]
+    if stamp:
+        row.update(source="operator_address_lookup", power_line="Лінія 1", verified_at=stamp)
+    if stamp == "bad":
+        with pytest.raises(PowerFetchError):
+            await fixture.directory.assignments(SEED, *args)
+    else:
+        choices = await fixture.directory.assignments(SEED, *args)
+        assert not any(c.operator_verified for c in choices)

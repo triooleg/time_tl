@@ -196,7 +196,7 @@ async def test_address_only_operator_cannot_authorize_queue_notifications(monkey
     store = Store()
     store.rows[(User, IDENTIFIER)] = User(id=IDENTIFIER, telegram_user_id=CHAT)
     store.rows[(RuntimeSetting, preference_key(str(IDENTIFIER)))] = SimpleNamespace(value={})
-    monkeypatch.setattr(module, "decode", lambda *_: context().subscription)
+    monkeypatch.setattr(module, "decode", lambda *_, **kwargs: context().subscription)
     now = datetime(2026, 11, 27, 22, 0, tzinfo=UTC)
     assert await module._context(store(), IDENTIFIER, now, 1800, lock=lock) is None
     assert store.statements == []
@@ -940,10 +940,15 @@ async def test_status_transitions_dedupe_refresh_preferences_and_restart():
     assert "не опубліковано" in render_map_outbox(event[0], event[2], later)
     refreshed = await status_context("WaitingForSchedule", later + timedelta(minutes=5))
     refreshed = replace(refreshed, subscription=replace(refreshed.subscription, revision=3))
-    assert await module._plan_status_changes(Session(store), refreshed, later + timedelta(minutes=5)) == []
+    assert (
+        await module._plan_status_changes(Session(store), refreshed, later + timedelta(minutes=5))
+        == []
+    )
 
 
-@pytest.mark.parametrize("status", ["ScheduleApplies", "NoShutdowns", "WaitingForSchedule", "EmergencyShutdowns"])
+@pytest.mark.parametrize(
+    "status", ["ScheduleApplies", "NoShutdowns", "WaitingForSchedule", "EmergencyShutdowns"]
+)
 async def test_each_status_final_policy_rechecks_group_day_and_transition(monkeypatch, status):
     store = Store()
     session = Session(store)
@@ -999,7 +1004,9 @@ async def test_status_change_accepts_equal_source_check_only_from_newer_fetch(le
     wire = regressed.map_view.data.to_wire()
     for item in wire["rows"]:
         item["today_checked_at"] = (NOW - timedelta(seconds=1)).isoformat()
-    regressed = replace(regressed, map_view=replace(regressed.map_view, data=RegionMap.from_wire(wire)))
+    regressed = replace(
+        regressed, map_view=replace(regressed.map_view, data=RegionMap.from_wire(wire))
+    )
     assert await module._plan_status_changes(session, regressed, later + timedelta(minutes=5)) == []
 
 
@@ -1019,7 +1026,10 @@ async def test_tomorrow_status_publication_and_emergency_dedupe(monkeypatch):
     }
     assert not any(item.event_type == module.EMERGENCY_STARTED for item in store.outbox.values())
     await planner._plan_user(IDENTIFIER, later + timedelta(seconds=1))
-    assert len([item for item in store.outbox.values() if item.event_type == module.STATUS_CHANGED]) == 2
+    assert (
+        len([item for item in store.outbox.values() if item.event_type == module.STATUS_CHANGED])
+        == 2
+    )
 
 
 async def test_unknown_restriction_cannot_announce_schedule_resumption():
@@ -1044,7 +1054,9 @@ async def test_status_payload_rejects_unvalidated_fields(field, value):
     session = Session(Store())
     await module._plan_status_changes(session, await status_context("ScheduleApplies"), NOW)
     later = NOW + timedelta(minutes=5)
-    (event,) = await module._plan_status_changes(session, await status_context("NoShutdowns", later), later)
+    (event,) = await module._plan_status_changes(
+        session, await status_context("NoShutdowns", later), later
+    )
     payload = {**event[2], field: value}
     with pytest.raises(ValueError):
         render_map_outbox(event[0], payload, later)
@@ -1058,6 +1070,9 @@ async def test_status_end_date_and_expiry_cannot_be_reauthorized(monkeypatch):
     current = await status_context("NoShutdowns", later)
     (event,) = await module._plan_status_changes(session, current, later)
     bind_context(monkeypatch, current)
-    assert await map_delivery_policy(session, row(event[2], event[0]), later + timedelta(minutes=10)) == "REJECTED"
+    assert (
+        await map_delivery_policy(session, row(event[2], event[0]), later + timedelta(minutes=10))
+        == "REJECTED"
+    )
     with pytest.raises(ValueError, match="expired"):
         render_map_outbox(event[0], event[2], later + timedelta(minutes=10))

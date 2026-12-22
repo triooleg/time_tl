@@ -10,6 +10,7 @@ from enum import StrEnum
 from urllib.parse import urlsplit
 
 GROUPS = tuple(f"{number}.{part}" for number in range(1, 7) for part in (1, 2))
+DTEK_ADDRESS_GROUPS = tuple(f"{number}.1" for number in range(1, 19))
 LEADS = (0, 5, 10, 15, 30, 60, 120)
 
 
@@ -90,8 +91,11 @@ def aware(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def validate_group(value: str) -> str:
-    if type(value) is not str or value not in GROUPS:
+def validate_group(value: str, provider: PowerProvider | None = None) -> str:
+    if type(value) is not str or (
+        value not in GROUPS
+        and (provider is not PowerProvider.DTEK or value not in DTEK_ADDRESS_GROUPS)
+    ):
         raise ValueError("invalid_power_group")
     return value
 
@@ -110,7 +114,8 @@ class PowerInterval:
     state: PowerState
 
     def __post_init__(self) -> None:
-        validate_group(self.group_id)
+        # Intervals have no provider. Their enclosing schedule enforces the provider scope.
+        validate_group(self.group_id, PowerProvider.DTEK)
         if aware(self.starts_at) >= aware(self.ends_at) or not isinstance(self.state, PowerState):
             raise ValueError("invalid_power_interval")
 
@@ -128,7 +133,7 @@ class PowerDaySchedule:
     def __post_init__(self) -> None:
         from time_tl.domain.power_outages.normalization import day_bounds, normalize_intervals
 
-        validate_group(self.group_id)
+        validate_group(self.group_id, self.provider)
         if not isinstance(self.provider, PowerProvider) or not isinstance(
             self.schedule_type, ScheduleKind
         ):
@@ -280,18 +285,24 @@ class PowerSubscription:
     outage_lead_minutes: int = 30
     restoration_lead_minutes: int = 15
     revision: int = 1
+    address_verified: bool = False
 
     def __post_init__(self) -> None:
         if type(self.user_id) is not str or not 0 < len(self.user_id) <= 64:
             raise ValueError("invalid_power_user")
-        validate_group(self.group_id)
+        validate_group(self.group_id, self.provider)
         validate_lead(self.outage_lead_minutes)
         validate_lead(self.restoration_lead_minutes)
         if not isinstance(self.provider, PowerProvider) or type(self.revision) is not int:
             raise ValueError("invalid_power_subscription")
+        if self.address_verified and (
+            self.provider is not PowerProvider.DTEK or self.group_id not in DTEK_ADDRESS_GROUPS
+        ):
+            raise ValueError("invalid_power_address_binding")
         if self.revision < 1 or not all(
             type(item) is bool
             for item in (
+                self.address_verified,
                 self.enabled,
                 self.outage_notifications_enabled,
                 self.restoration_notifications_enabled,

@@ -78,11 +78,12 @@ class AssignmentChoice:
     provider: PowerProvider
     group_id: str
     label: str
+    operator_verified: bool = False
 
     def __post_init__(self) -> None:
         public_text(self.assignment_id, maximum=160)
         public_text(self.label)
-        validate_group(self.group_id)
+        validate_group(self.group_id, self.provider)
         if not isinstance(self.provider, PowerProvider):
             raise ValueError("invalid_power_address_provider")
 
