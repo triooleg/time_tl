@@ -114,14 +114,92 @@ def build_router(application: TelegramApplication) -> Any:
     return router
 
 
+# Presentation stays at the Telegram boundary. Stored values, delivery text and
+# callback contracts remain unchanged. Already-formatted cards pass through.
+_CARD_TITLES = (
+    "🏠 Головне меню",
+    "🕐 Мій день",
+    "🏫 ",
+    "📊 Мій середній бал",
+    "📊 Середній бал",
+    "⚙️ Налаштування",
+    "ℹ️ Допомога",
+    "🔔 Сповіщення",
+    "📝 Домашні завдання",
+    "⚡ Електроенергія",
+    "⚡ Графік на ",
+    "🌤 Погода",
+    "📅 Мої календарі",
+    "📚 Розклад",
+    "🔔 Погодні повідомлення",
+)
+_SECTIONS = (
+    "📚 Невиконані на завтра",
+    "📌 Без строку виконання",
+    "📝 Додані вручну",
+    "📝 Домашні завдання",
+    "🎓 Підсумкові оцінки",
+    "Розклад ·",
+    "Найближчі ·",
+    "Зараз ·",
+    "📅 Розклад ·",
+)
+
+
+def _card(view: View) -> View:
+    from dataclasses import replace
+    from html import escape
+
+    if getattr(view, "parse_mode", None) or not view.text.startswith(_CARD_TITLES):
+        return view
+    lines = []
+    for i, line in enumerate(view.text.split("\n")):
+        safe = escape(line, quote=False)
+        if i == 0 or line.startswith(_SECTIONS):
+            safe = f"<b>{safe}</b>"
+        elif line.startswith("⬜ ") and " — " in line:
+            subject, _, body = safe.partition(" — ")
+            safe = f"<b>{subject}</b>\n{body}"
+        elif line.startswith("📚 ") and " · " in line:
+            subject, _, grade = safe.partition(" · ")
+            safe = f"<b>{subject}</b> · {grade}"
+        elif line.startswith("📚 Розклад:") or line.startswith("📍 Територія:"):
+            label, _, value = safe.partition(":")
+            safe = f"<b>{label}</b> ·{value}"
+        lines.append(safe)
+    return replace(view, text="\n".join(lines), parse_mode="HTML")
+
+
+def _markup(view: View) -> Any:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    def control(button: Any) -> InlineKeyboardButton:
+        data = button.callback_data
+        attrs: dict[str, Any] = {}
+        if "style" in getattr(InlineKeyboardButton, "model_fields", {}):
+            if data in {"menu:myday", "school:view", "school:grades"}:
+                attrs["style"] = "primary"
+            elif data == "school:unlink":
+                attrs["style"] = "danger"
+            elif data.startswith("school:done:"):
+                attrs["style"] = "success"
+        return InlineKeyboardButton(text=button.label, callback_data=data, **attrs)
+
+    rows = [
+        [control(b) for b in row if b.callback_data]
+        for row in view.rows
+        if any(b.callback_data for b in row)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
 async def _answer(message: Any, view: View) -> None:
     from aiogram.types import (
-        InlineKeyboardButton,
-        InlineKeyboardMarkup,
         KeyboardButton,
         ReplyKeyboardMarkup,
     )
 
+    view = _card(view)
     parse_mode = getattr(view, "parse_mode", None)
     formatting = {"parse_mode": parse_mode} if parse_mode else {}
     reply_rows = [
@@ -141,35 +219,16 @@ async def _answer(message: Any, view: View) -> None:
         )
         return
 
-    rows = [
-        [
-            InlineKeyboardButton(text=b.label, callback_data=b.callback_data)
-            for b in row
-            if b.callback_data
-        ]
-        for row in view.rows
-        if any(b.callback_data for b in row)
-    ]
-    markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    markup = _markup(view)
     await message.answer(view.text, reply_markup=markup, **formatting)
 
 
 async def _edit(callback: Any, view: View) -> None:
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-
+    view = _card(view)
     reply_rows = [
         row for row in view.rows if any(b.request_location or b.callback_data is None for b in row)
     ]
-    rows = [
-        [
-            InlineKeyboardButton(text=b.label, callback_data=b.callback_data)
-            for b in row
-            if b.callback_data
-        ]
-        for row in view.rows
-        if any(b.callback_data for b in row)
-    ]
-    markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    markup = _markup(view)
     if callback.message is not None:
         parse_mode = getattr(view, "parse_mode", None)
         formatting = {"parse_mode": parse_mode} if parse_mode else {}

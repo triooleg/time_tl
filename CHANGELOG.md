@@ -6,7 +6,13 @@ deployments and their verification.
 
 ## Unreleased
 
-## 0.2.5.post11 — candidate
+## 0.2.5.post12 — candidate
+
+- Match due lists and counts to the school deadline. Keep tasks with no deadline in their own lesson-date view.
+- Preserve local completion flags and suppress spurious changes from previously included undated keys.
+- Refresh Telegram cards, school navigation, button hierarchy and the compact My Day timeline.
+
+## 0.2.5.post11
 
 - Show semester results by subject and the student's comparison-page average with independent periods.
 - Check teacher feedback every minute during an active opted-in school session, including notes without a lesson date.

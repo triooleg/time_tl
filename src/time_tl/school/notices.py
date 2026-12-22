@@ -66,8 +66,14 @@ def notice(
     )
     if now < datetime.combine(today, end, KYIV):
         return None
+    rows = [x for x in data["items"] if x["day"] == tomorrow.isoformat()]
+    if previous is not None:
+        # Ignore legacy post11 keys for records without a deadline. A display
+        # correction alone should not send a new change notification.
+        excluded = {revision(x) for x in rows if x["undated"]}
+        previous = [key for key in previous if key not in excluded]
     items = sorted(
-        (x for x in data["items"] if x["day"] == tomorrow.isoformat()),
+        (x for x in rows if not x["undated"]),
         key=lambda x: x["id"],
     )
     keys = [revision(x) for x in items]

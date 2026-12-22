@@ -47,23 +47,19 @@ def _clock(value: datetime) -> str:
 
 
 def _name(event: TimelineEvent, *, title_limit: int, calendar_limit: int) -> str:
-    return (
-        f"{_compact(event.title, title_limit)} "
-        f"· {_compact(event.calendar_name, calendar_limit)}"
-    )
+    return f"{_compact(event.title, title_limit)} · {_compact(event.calendar_name, calendar_limit)}"
 
 
 def _rows(page: int, pages: int, homework_enabled: bool) -> tuple[tuple[Button, ...], ...]:
     rows: list[tuple[Button, ...]] = []
     navigation = []
     if page > 0:
-        navigation.append(Button("←", f"myday:page:{page - 1}"))
+        navigation.append(Button("‹ Назад", f"myday:page:{page - 1}"))
     if page + 1 < pages:
-        navigation.append(Button("→", f"myday:page:{page + 1}"))
+        navigation.append(Button("Далі ›", f"myday:page:{page + 1}"))
     if navigation:
         rows.append(tuple(navigation))
-    rows.append((Button("🔄 Оновити", "menu:myday"),))
-    rows.append((Button("📅 Розклади", "menu:schedules"),))
+    rows.append((Button("🔄 Оновити", "menu:myday"), Button("📅 Розклади", "menu:schedules")))
     if homework_enabled:
         rows.append((Button("📝 Домашні завдання", "menu:homework"),))
     rows.append((Button("🏠 Головне меню", "menu:home"),))
@@ -105,20 +101,18 @@ def render_my_day(
     ]
     if timeline.conflicts:
         lines.append(
-            f"⚠️ Перетини занять: {len(timeline.conflicts)}. "
-            "Оберіть потрібне заняття самостійно."
+            f"⚠️ Перетини занять: {len(timeline.conflicts)}. Оберіть потрібне заняття самостійно."
         )
 
     current = [
-        event for event in events
+        event
+        for event in events
         if event.start.astimezone(UTC) <= instant < event.end.astimezone(UTC)
     ]
     lines.extend(("", f"Зараз · занять: {len(current)}"))
     for event in current[:GROUP_LIMIT]:
         remaining = math.ceil((event.end.astimezone(UTC) - instant).total_seconds() / 60)
-        lines.append(
-            f"• {_name(event, title_limit=32, calendar_limit=16)} · ще {remaining} хв"
-        )
+        lines.append(f"• {_name(event, title_limit=32, calendar_limit=16)} · ще {remaining} хв")
     if len(current) > GROUP_LIMIT:
         lines.append(f"Ще {len(current) - GROUP_LIMIT} зараз — дивіться всі сторінки розкладу.")
     if not current:
@@ -129,10 +123,12 @@ def render_my_day(
         first_start = future[0].start.astimezone(UTC)
         next_group = [event for event in future if event.start.astimezone(UTC) == first_start]
         local_start = first_start.astimezone(KYIV)
-        lines.extend((
-            "",
-            f"Найближчі · {local_start:%d.%m.%Y · %H:%M} · занять: {len(next_group)}",
-        ))
+        lines.extend(
+            (
+                "",
+                f"Найближчі · {local_start:%d.%m.%Y · %H:%M} · занять: {len(next_group)}",
+            )
+        )
         for event in next_group[:GROUP_LIMIT]:
             lines.append(f"• {_name(event, title_limit=24, calendar_limit=12)}")
         if len(next_group) > GROUP_LIMIT:
@@ -140,18 +136,22 @@ def render_my_day(
     else:
         lines.extend(("", "Наступних занять на цей день у розкладі немає."))
 
-    lines.extend(("", f"Розклад · сторінка {page + 1}/{pages}"))
+    elapsed = sum(event.end.astimezone(UTC) <= instant for event in events)
+    if events and elapsed == len(events):
+        lines = lines[: lines.index("Зараз · занять: 0")]
+        lines.append("Заняття за розкладом на сьогодні завершено.")
+    page_label = f"сторінка {page + 1}/{pages}" if pages > 1 else f"занять: {len(events)}"
+    lines.extend(("", f"📅 Розклад · {page_label}"))
+    if elapsed and elapsed != len(events):
+        lines.append(f"За розкладом минуло {elapsed} з {len(events)} занять.")
     if not events:
         lines.append("На вибраний день немає занять з увімкнених календарів.")
-    for event in events[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
-        status = (
-            "минуло" if event.end.astimezone(UTC) <= instant
-            else "зараз" if event.start.astimezone(UTC) <= instant
-            else _clock(event.start)
-        )
+    for event in events[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]:
+        live = event.start.astimezone(UTC) <= instant < event.end.astimezone(UTC)
+        marker = " · зараз" if live else ""
         lines.append(
-            f"• {_clock(event.start)}–{_clock(event.end)} · {status}\n"
-            f"  {_name(event, title_limit=48, calendar_limit=20)}"
+            f"{_clock(event.start)}–{_clock(event.end)} · "
+            f"{_name(event, title_limit=48, calendar_limit=20)}{marker}"
         )
     if homework_enabled:
         lines.extend(("", "📝 Домашні завдання"))
@@ -166,7 +166,6 @@ def render_my_day(
 
 def projection_unavailable_view(*, homework_enabled: bool = False) -> View:
     return View(
-        "🕐 Мій день\nРозклад тимчасово недоступний. Спробуйте оновити пізніше.\n\n"
-        + SAFETY_NOTE,
+        "🕐 Мій день\nРозклад тимчасово недоступний. Спробуйте оновити пізніше.\n\n" + SAFETY_NOTE,
         _rows(0, 1, homework_enabled),
     )

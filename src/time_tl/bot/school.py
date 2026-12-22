@@ -9,7 +9,7 @@ from time_tl.school.store import DEFAULT_REMINDER, Store, revision, secret
 
 from .models import Button, View
 
-BACK = (Button("⬅️ Домашні завдання", "menu:homework"),)
+BACK = (Button("‹ Завдання", "menu:homework"), Button("🏠 Головне меню", "menu:home"))
 HOME = (Button("⬅️ Моя школа", "school:view"),)
 
 
@@ -53,7 +53,12 @@ def picker(month: date, today: date) -> View:
 
 
 def render(
-    data: dict[str, Any] | None, now: datetime, page: int = 0, selected: date | None = None
+    data: dict[str, Any] | None,
+    now: datetime,
+    page: int = 0,
+    selected: date | None = None,
+    *,
+    undated: bool = False,
 ) -> View:
     if data is None:
         return View(
@@ -66,8 +71,10 @@ def render(
     heading = "На завтра" if day == tomorrow else "Завдання"
     if day == now.astimezone(KYIV).date():
         heading = "На сьогодні"
+    if undated:
+        heading = "Без строку · урок"
     lines = [f"🏫 {heading} · {day:%d.%m.%Y}"]
-    route = f"school:day:{day:%Y%m%d}"
+    route = f"school:{'free' if undated else 'day'}:{day:%Y%m%d}"
     rows: list[tuple[Button, ...]] = []
     status = (data.get("import_state") or {}).get("status")
     if status == "imported":
@@ -101,8 +108,17 @@ def render(
         if day == tomorrow and not lessons:
             lines.append("У розкладі немає уроків.")
         order = {subject.casefold(): n for n, (_, subject) in enumerate(lessons)}
+        # Undated records use the lesson date only for browsing. Never treat it as a deadline.
+        same_day = [x for x in data["items"] if x["day"] == day.isoformat()]
+        if undated:
+            lessons = []
+            rows.append((Button("‹ За строком здачі", f"school:day:{day:%Y%m%d}:0"),))
+        elif any(x["undated"] for x in same_day):
+            rows.append(
+                (Button(f"📌 Без строку · уроки {day:%d.%m}", f"school:free:{day:%Y%m%d}:0"),)
+            )
         items = sorted(
-            (x for x in data["items"] if x["day"] == day.isoformat()),
+            (x for x in same_day if x["undated"] == undated),
             key=lambda x: (x["undated"], order.get(x["subject"].casefold(), 999), x["id"]),
         )
 
@@ -111,7 +127,7 @@ def render(
 
         lines.append(f"✅ Виконано {sum(map(done, items))} з {len(items)}")
         pages: list[tuple[str, tuple[Button, ...]]] = []
-        section = ""
+        section = "\n📅 Уроки за щоденником" if lessons else ""
         for start, subject in lessons:
             if len(section) > 850:
                 pages.append((section, ()))
@@ -147,7 +163,11 @@ def render(
         if section or not pages:
             pages.append((section, ()))
         if not items:
-            lines.append("У завантаженому щоденнику на цю дату завдань не знайдено.")
+            lines.append(
+                "Завдань без строку для цих уроків немає."
+                if undated
+                else "У завантаженому щоденнику на цю дату завдань не знайдено."
+            )
         # Combine short entries on one screen without exceeding Telegram limits.
         screens: list[list[tuple[str, tuple[Button, ...]]]] = [[]]
         size = 0
@@ -162,13 +182,17 @@ def render(
             lines.append(block)
             if controls:
                 button = controls[0]
-                rows.append((Button(button.label, f"{button.callback_data}:{day:%Y%m%d}:{page}"),))
+                suffix = ":free" if undated else ""
+                rows.append(
+                    (Button(button.label, f"{button.callback_data}:{day:%Y%m%d}:{page}{suffix}"),)
+                )
         nav = []
         if page:
             nav.append(Button("◀️ Назад", f"{route}:{page - 1}"))
         if page + 1 < len(screens):
             nav.append(Button("Далі ▶️", f"{route}:{page + 1}"))
         if nav:
+            lines.append(f"Сторінка {page + 1}/{len(screens)}")
             rows.append(tuple(nav))
     if data["updated"]:
         clock = data.get("reminder_time", DEFAULT_REMINDER)
@@ -215,17 +239,15 @@ async def with_school_preview(view: View, uid: int, chat: Any, now: datetime) ->
             item
             for item in data["items"]
             if item["day"] == tomorrow.isoformat()
+            and not item["undated"]
             and not item["submitted"]
             and revision(item) not in data["done"]
         ]
         if not pending:
             return view
-        due = sum(not t["undated"] for t in pending)
-        extra_count = len(pending) - due
+        due = len(pending)
         lines = [f"📚 Невиконані на завтра · {tomorrow:%d.%m} ({due})"]
-        for index, task in enumerate(sorted(pending, key=lambda t: t["undated"])):
-            if index == due:
-                lines.append(f"📌 Без строку виконання ({extra_count})")
+        for task in pending:
             subject = _compact(task["subject"], 80)
             body = _compact(homework_text(task["text"]), 3000)
             lines.append(f"⬜ {subject} — {body}")
@@ -255,8 +277,6 @@ async def with_school_preview(view: View, uid: int, chat: Any, now: datetime) ->
         if len(candidate.encode("utf-16-le")) <= 8192:
             text = candidate
     caption = f"📚 ДЗ на завтра · залишилося {due}"
-    if extra_count:
-        caption += f" · без строку {extra_count}"
     button = Button(caption, "school:view")
     return View(text, ((button,), *view.rows), view.parse_mode)
 
@@ -294,7 +314,13 @@ def build_school_router() -> Any:
         await state.clear()
         parts = (call.data or "").split(":")
         action = parts[1]
+        undated = action == "free" or (
+            action in {"done", "undo"} and len(parts) == 6 and parts[-1] == "free"
+        )
+        if undated and action != "free":
+            parts = parts[:-1]
         sizes = {
+            "free": (4,),
             "view": (2, 3),
             "today": (2,),
             "on": (2,),
@@ -400,12 +426,12 @@ def build_school_router() -> Any:
                 mark = ":".join(parts[1:3]) if action in {"done", "undo"} else ""
                 page = int(parts[-1]) if len(parts) > 2 else 0
                 selected = datetime.now(KYIV).date() if action in ("today", "on", "off") else None
-                if action == "day" or mark:
+                if action in {"day", "free"} or mark:
                     selected = datetime.strptime(parts[-2], "%Y%m%d").date()
                 data = await asyncio.to_thread(
                     store.read, uid, mark, selected.isoformat() if selected else None
                 )
-                view = render(data, datetime.now(KYIV), page, selected)
+                view = render(data, datetime.now(KYIV), page, selected, undated=undated)
         except Exception:
             view = View("Не вдалося оновити список. Відкрийте його ще раз.", (HOME, BACK))
         try:
@@ -463,7 +489,10 @@ async def forget(uid: int) -> None:
 
 
 def grade_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
-    back = ((Button("⚙️ Налаштування", "school:settings"),), HOME)
+    back = (
+        (Button("⚙️ Налаштування", "school:settings"),),
+        (*HOME, Button("🏠 Головне меню", "menu:home")),
+    )
     if not data or not data.get("journal_enabled"):
         return View("Увімкніть оцінки й повідомлення в налаштуваннях «Моя школа».", back)
     if data.get("error") or not 0 <= now.timestamp() - data["updated"] <= 2100:
@@ -483,7 +512,9 @@ def grade_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
     )
     nav = tuple(
         Button(label, f"school:grades:{i}")
-        for label, i in (("⬅️", index - 1), ("➡️", index + 1))
+        for label, i in (("‹ Назад", index - 1), ("Далі ›", index + 1))
         if 0 <= i < pages
     )
+    if pages > 1:
+        text += f"\n\nСторінка {index + 1}/{pages}"
     return View(text, ((nav,) if nav else ()) + back)

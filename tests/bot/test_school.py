@@ -156,8 +156,9 @@ def test_display():
     )
     data["for"] = "2026-12-23"
     view = render(data, NOW)
-    assert "later" not in view.text and "undated" in view.text and "Приклад 2" in view.text
-    assert "8:00" in view.text and "Без строку" in view.text
+    assert "later" not in view.text and "undated" not in view.text and "Приклад 2" in view.text
+    assert "8:00" in view.text and "Без строку" in str(view.rows)
+    assert "undated" in render(data, NOW, undated=True).text
     assert "Приклад" not in render(data, NOW.replace(day=23)).text
     data["items"][0]["text"] = "я" * 6000
     assert "Далі" in str(render(data, NOW).rows)
@@ -392,6 +393,10 @@ async def test_notices_after_school(store, monkeypatch):
         is None
     )
     payload, text = notices.notice(snapshot, NOW, None)
+    no_deadline = dict(task, id=4, undated=True, text="No deadline")
+    legacy = dict(snapshot, items=[task, other, no_deadline])
+    assert notices.notice(legacy, NOW, None) == (payload, text)
+    assert notices.notice(legacy, NOW, [*payload["keys"], revision(no_deadline)]) is None
     assert "Приклад 2" in text and "Пізніше" not in text and "⬜ Не виконано" in text
     payload["after"] = ""
     assert await notices.current(42, payload, NOW) == text
@@ -646,7 +651,10 @@ async def test_private_my_day_checklist(store, monkeypatch):
     items[0].update(undated=True, text="&sect; 12")
     s.finish(claim, data, None)
     view = await with_school_preview(original, 42, chat, NOW)
-    assert "23.12 (0)" in view.text and "Без строку виконання (1)" in view.text
+    assert view == original
+    items[0]["undated"] = False
+    s.finish(claim, data, None)
+    view = await with_school_preview(original, 42, chat, NOW)
     assert "§ 12" in view.text and "&sect;" not in view.text
     items[0]["text"] = "📗" * 3000
     s.finish(claim, data, None)
@@ -780,3 +788,19 @@ async def test_minute_poll_pauses_on_opt_out(store, monkeypatch):
     await service.watch_notes(s, 42, claim["generation"], client)
     assert calls == [NOTES, NOTES] and client.is_closed
     assert "journal" not in s.read(42)
+
+
+def test_premium_card_escapes_and_preserves_actions():
+    from time_tl.bot.aiogram_adapter import _card, _markup
+    from time_tl.bot.models import Button, View
+
+    original = View(
+        "🕐 Мій день · 23.12\n\n⬜ А & Б — § 2 <a>\n\n📌 Без строку виконання",
+        ((Button("Завдання", "school:view"),),),
+    )
+    card = _card(original)
+    assert card.parse_mode == "HTML" and card.text.startswith("<b>🕐")
+    assert "&amp;" in card.text and "&lt;a&gt;" in card.text
+    assert _card(card) == card
+    assert _markup(card).inline_keyboard[0][0].callback_data == "school:view"
+    assert _card(View("Довільний <текст>")).parse_mode is None

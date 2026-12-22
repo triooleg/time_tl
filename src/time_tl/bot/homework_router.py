@@ -57,9 +57,7 @@ class AsyncHomeworkPort(Protocol):
         source_type: HomeworkSourceType = HomeworkSourceType.MANUAL,
     ) -> HomeworkDraftView: ...
 
-    async def discard_draft(
-        self, telegram_user_id: int, token: str, now: datetime
-    ) -> bool: ...
+    async def discard_draft(self, telegram_user_id: int, token: str, now: datetime) -> bool: ...
 
     async def change_draft_due(
         self,
@@ -77,9 +75,7 @@ class AsyncHomeworkPort(Protocol):
         self, telegram_user_id: int, *, include_past: bool = False
     ) -> Sequence[HomeworkItemView]: ...
 
-    async def get_homework(
-        self, telegram_user_id: int, homework_id: UUID
-    ) -> HomeworkItemView: ...
+    async def get_homework(self, telegram_user_id: int, homework_id: UUID) -> HomeworkItemView: ...
 
     async def update_homework(
         self,
@@ -159,6 +155,7 @@ class HomeworkUx:
             (
                 (Button("📋 На сьогодні", "school:today"), Button("🏫 На завтра", "school:view")),
                 (Button("📅 Завдання на дату", "school:pick"),),
+                (Button("🎓 Оцінки й середній бал", "school:grades"),),
                 (Button("🔐 Підключити Мою школу", "school:link"),),
             )
             if school.enabled()
@@ -166,7 +163,8 @@ class HomeworkUx:
         )
         return View(
             "📝 Домашні завдання\n\n"
-            "Додавайте завдання вручну до предметів активного розкладу. "
+            + ("🏫 Моя школа · оберіть день або перегляньте оцінки.\n\n" if extra else "")
+            + "Додавайте завдання вручну до предметів активного розкладу. "
             "Завдання бачите лише ви.\n\n"
             "⚠️ Цей розділ не замінює офіційні сповіщення про небезпеку.",
             (
@@ -339,9 +337,7 @@ class HomeworkUx:
         item = await self.port.set_completed(user_id, homework_id, completed=completed)
         return self.detail(item, prefix="Стан завдання оновлено.")
 
-    async def delete_prompt(
-        self, user_id: int, homework_id: UUID, expected_version: int
-    ) -> View:
+    async def delete_prompt(self, user_id: int, homework_id: UUID, expected_version: int) -> View:
         item = await self.port.get_homework(user_id, homework_id)
         if item.version != expected_version:
             raise ValueError("stale homework")
@@ -361,9 +357,7 @@ class HomeworkUx:
         )
 
     async def delete(self, user_id: int, homework_id: UUID, expected_version: int) -> View:
-        await self.port.delete_homework(
-            user_id, homework_id, expected_version=expected_version
-        )
+        await self.port.delete_homework(user_id, homework_id, expected_version=expected_version)
         return View(
             "Домашнє завдання видалено.",
             (
@@ -509,9 +503,7 @@ def build_homework_router(ux: HomeworkUx) -> Any:
             return
         data = await state.get_data()
         previous = (
-            datetime.fromisoformat(data["suggested_due"])
-            if data.get("suggested_due")
-            else None
+            datetime.fromisoformat(data["suggested_due"]) if data.get("suggested_due") else None
         )
         await show_preview(message, state, _due_on_date(selected, previous))
 
