@@ -886,6 +886,12 @@ async def run_bot(settings: Settings) -> None:
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(serve_health(settings.health_host, settings.health_port, "bot"))
                 tasks.create_task(_polling_must_not_exit(dispatcher, bot))
+                if settings.homework_enabled:
+                    from time_tl.bot.school import enabled as school_enabled
+                    from time_tl.school.timetable import follow
+
+                    if school_enabled():
+                        tasks.create_task(follow(repository))
                 tasks.create_task(_owner_config_revision_watch_loop(settings))
                 tasks.create_task(
                     _heartbeat_loop(heartbeat_repository, "bot", settings.owner_config_revision)
@@ -1293,6 +1299,19 @@ async def _serve_sender_singleton(lease: Any, serve: Any) -> None:
     await serve()
 
 
+def _school_delivery_enabled(settings: Settings, production_gate: Any) -> bool:
+    # HOMEWORK_ENABLED is the bot UI flag and must remain false in sender-worker.
+    from time_tl.school import notices
+
+    return bool(
+        settings.service_role == "sender-worker"
+        and settings.environment is Environment.PRODUCTION
+        and production_gate is not None
+        and production_gate.manifest.homework_enabled is True
+        and notices.active()
+    )
+
+
 async def run_sender_worker(settings: Settings) -> None:
     """Prepared production delivery loop; gate prevents unapproved live sends."""
     from .production_release import validate_production_runtime_release
@@ -1338,6 +1357,7 @@ async def run_sender_worker(settings: Settings) -> None:
         settings.lesson_link_fernet_key.get_secret_value().encode("ascii")
     )
     bot = Bot(token=settings.telegram_bot_token.get_secret_value())
+    school_delivery = _school_delivery_enabled(settings, production_gate)
     sender_repository = PostgresSenderRepository(
         factory,
         stale_after_seconds=settings.alert_stale_after_seconds,
@@ -1364,7 +1384,7 @@ async def run_sender_worker(settings: Settings) -> None:
             settings.test_chat_allowlist if settings.environment is Environment.STAGING else None
         ),
         weather_notifications_enabled=settings.weather_notifications_enabled,
-        school_notices_enabled=settings.homework_enabled,
+        school_notices_enabled=school_delivery,
         calendar_reminders_enabled=settings.calendar_reminders_enabled,
         alert_reports_enabled=settings.alert_reports_enabled,
         weather_authority_guard=(
@@ -1407,11 +1427,10 @@ async def run_sender_worker(settings: Settings) -> None:
             tasks.create_task(retention_loop())
             tasks.create_task(_lease_must_remain_held(lease))
             tasks.create_task(_owner_config_revision_watch_loop(settings))
-            if settings.homework_enabled:
+            if school_delivery:
                 from time_tl.school import notices
 
-                if notices.active():
-                    tasks.create_task(notices.loop(factory))
+                tasks.create_task(notices.loop(factory))
             tasks.create_task(
                 _heartbeat_loop(
                     heartbeat_repository,

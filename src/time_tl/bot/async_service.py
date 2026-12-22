@@ -450,6 +450,11 @@ class AsyncTelegramApplication:
                 rows.append((Button("🌤 Погода", "wt:settings"),))
             else:
                 notes.append("🌤 Погодні сповіщення зараз недоступні.")
+        if self.homework_enabled:
+            from .school import enabled as school_enabled
+
+            if school_enabled():
+                rows.append((Button("🏫 Моя школа · ДЗ й оцінки", "school:settings"),))
         if self.calendar_reminder_port is not None:
             rows.append((Button("📅 Нагадування календаря", "calendar-reminders:settings"),))
         elif self.calendars_enabled:

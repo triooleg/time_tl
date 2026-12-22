@@ -75,7 +75,12 @@ def schedule(html: str, day: date) -> list[list[str]]:
 
 
 async def fetch(
-    login: str, password: str, today: date, transport: httpx.AsyncBaseTransport | None = None
+    login: str,
+    password: str,
+    today: date,
+    transport: httpx.AsyncBaseTransport | None = None,
+    *,
+    journal_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     async with httpx.AsyncClient(
         base_url=ORIGIN, transport=transport, timeout=12, trust_env=False
@@ -137,6 +142,7 @@ async def fetch(
         week = await client.get(WEEK, params={"data": tomorrow.strftime("%d.%m.%Y")})
         week.raise_for_status()
         lessons = schedule(week.text, tomorrow)
+        pages = [week.text]
         try:
             current = schedule(week.text, today)
         except ValueError:
@@ -144,7 +150,23 @@ async def fetch(
             page = await client.get(WEEK, params={"data": today.strftime("%d.%m.%Y")})
             page.raise_for_status()
             current = schedule(page.text, today)
+            pages.append(page.text)
+        timetable = {today.isoformat(): current, tomorrow.isoformat(): lessons}
+        for html in pages:
+            for n in range(2, 7):
+                target = today + timedelta(days=n)
+                if target.isoformat() not in timetable and target.strftime("%d.%m.%Y") in html:
+                    try:
+                        timetable[target.isoformat()] = schedule(html, target)
+                    except ValueError:
+                        # An incomplete optional day is not a confirmed day off.
+                        continue
+        from .journal import collect
+
         return {
+            "school_updates": await collect(client, journal_state)
+            if journal_state is not None and pupil
+            else {},
             "pupil": pupil,
             "for": tomorrow.isoformat(),
             "lessons": lessons,
@@ -152,4 +174,5 @@ async def fetch(
             "history": True,
             "assigned": assigned,
             "today_lessons": current,
+            "timetable": timetable,
         }

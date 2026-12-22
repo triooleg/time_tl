@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from time_tl.infrastructure.db.models import OutboxMessage, User
 
 from .provider import KYIV
-from .store import Store, digest, revision, secret
+from .store import DEFAULT_REMINDER, Store, digest, revision, secret
 
 KIND = "SCHOOL_HOMEWORK"
 
@@ -44,7 +44,11 @@ def read(uid: int | None = None) -> Any:
         if not row or not row[0]:
             return None
         data = Store(path, secret("SCHOOL_CACHE_KEY")).decode(uid, row[0])
-        return dict(data, updated=row[1]) if data.get("notify") is True else None
+        return (
+            dict(data, updated=row[1])
+            if data.get("notify") is True or data.get("journal_enabled") is True
+            else None
+        )
 
 
 def notice(
@@ -63,50 +67,20 @@ def notice(
     if now < datetime.combine(today, end, KYIV):
         return None
     items = sorted(
-        (
-            x
-            for x in data["items"]
-            if x["day"] in (today.isoformat(), tomorrow.isoformat())
-            or data["assigned"].get(str(x["id"])) == today.isoformat()
-        ),
-        key=lambda x: (x["day"], x["id"]),
+        (x for x in data["items"] if x["day"] == tomorrow.isoformat()),
+        key=lambda x: x["id"],
     )
     keys = [revision(x) for x in items]
     if keys == previous:
         return None
     prior = set(previous or [])
-    lines = [
-        ("📚 ДЗ після уроків" if previous is None else "📝 Зміни в ДЗ") + f" · {today:%d.%m.%Y}"
-    ]
+    title = "📚 ДЗ на завтра" if previous is None else "📝 Зміни в ДЗ на завтра"
+    lines = [f"{title} · {tomorrow:%d.%m.%Y}"]
     if not items and previous is None:
-        lines.append("У щоденнику завдань на сьогодні й завтра не знайдено.")
+        lines.append("У щоденнику завдань на завтра не знайдено.")
     if prior.difference(keys):
         lines.append("Деякі завдання змінено або знято. Перевірте список.")
-    last = ""
-    for key, item in zip(keys, items, strict=True):
-        if key in prior:
-            continue
-        if item["day"] != last:
-            last = item["day"]
-            label = (
-                "Сьогодні"
-                if last == today.isoformat()
-                else "Завтра"
-                if last == tomorrow.isoformat()
-                else "Інша дата"
-            )
-            lines.append(f"\n{label} · {datetime.fromisoformat(last):%d.%m.%Y}")
-        flag = "✅" if item["submitted"] or key in data["done"] else "•"
-        line = (
-            f"{flag} {item['subject'][:90]}"
-            + (" (без строку)" if item["undated"] else "")
-            + f" — {item['text']}"
-        )
-        if sum(map(len, lines)) + len(line) > 1600:
-            lines.append(line[:180] + "…")
-            break
-        lines.append(line)
-    lines.append("\nПовний список → Домашні завдання → Завдання на дату")
+    append_tasks(lines, [x for x in items if revision(x) not in prior], data["done"])
     payload = {
         "day": today.isoformat(),
         "keys": keys,
@@ -114,6 +88,60 @@ def notice(
         "valid_until": datetime.combine(tomorrow, time.min, KYIV).isoformat(),
     }
     return payload, "\n".join(lines)
+
+
+def append_tasks(lines: list[str], items: list[Any], done: list[str]) -> None:
+    # Reserve space for each subject, even when the first description is long.
+    budget = max(0, 1700 // max(1, len(items)) - 80)
+    for item in items:
+        flag = "✅ Виконано" if item["submitted"] or revision(item) in done else "⬜ Не виконано"
+        text = item["text"]
+        detail = text if len(text) <= budget else text[:budget] + "…"
+        line = f"{flag} · {item['subject'][:48]}" + (" (без строку)" if item["undated"] else "")
+        if budget:
+            line += f" — {detail}"
+        if sum(map(len, lines)) + len(line) > 1850:
+            lines.append("…")
+            break
+        lines.append(line)
+    lines.append("\nПовний список → Домашні завдання → На завтра")
+
+
+def reminder(
+    data: Any, now: datetime, previous: list[str] | None
+) -> tuple[dict[str, Any], str] | None:
+    if previous is not None or not data or not 0 <= now.timestamp() - data["updated"] <= 2100:
+        return None
+    today = now.astimezone(KYIV).date()
+    tomorrow = today + timedelta(days=1)
+    clock = data.get("reminder_time", DEFAULT_REMINDER)
+    start = datetime.combine(today, time.fromisoformat(clock), KYIV)
+    until = min(start + timedelta(minutes=30), datetime.combine(tomorrow, time.min, KYIV))
+    if data.get("for") != tomorrow.isoformat() or not start <= now < until:
+        return None
+    items = sorted(
+        (
+            x
+            for x in data["items"]
+            if x["day"] == tomorrow.isoformat()
+            and not x["undated"]
+            and not x["submitted"]
+            and revision(x) not in data["done"]
+        ),
+        key=lambda x: x["id"],
+    )
+    if not items:
+        return None
+    lines = [f"⏰ Залишилось виконати на завтра · {tomorrow:%d.%m.%Y}"]
+    append_tasks(lines, items, data["done"])
+    return {
+        "day": today.isoformat(),
+        "slot": "reminder",
+        "keys": [revision(x) for x in items],
+        "previous": None,
+        "valid_until": until.isoformat(),
+        "clock": clock,
+    }, "\n".join(lines)
 
 
 def event_key(owner: str, payload: dict[str, Any]) -> str:
@@ -124,13 +152,56 @@ def event_key(owner: str, payload: dict[str, Any]) -> str:
 
 async def plan(factory: Any, uid: int, now: datetime) -> None:
     data = await asyncio.to_thread(read, uid)
-    if not data or not data.get("notify"):
+    if not data:
         return
+    if data.get("notify"):
+        await _plan_slot(factory, uid, now, data, None)
+        if reminder(data, now, None):
+            await _plan_slot(factory, uid, now, data, "reminder")
+    if data.get("journal_enabled"):
+        for kind, state in data.get("journal", {}).items():
+            if state.get("ready"):
+                for key in state["pending"]:
+                    await _plan_slot(factory, uid, now, data, f"{kind}:{key}")
+
+
+def render_slot(
+    data: Any, now: datetime, slot: str | None, previous: list[str] | None
+) -> tuple[dict[str, Any], str] | None:
+    if not data or not 0 <= now.timestamp() - data["updated"] <= 2100:
+        return None
+    if slot is None or slot == "reminder":
+        if not data.get("notify"):
+            return None
+        return (reminder if slot else notice)(data, now, previous)
+    if not data.get("journal_enabled") or previous is not None:
+        return None
+    kind, _, key = slot.partition(":")
+    state = data.get("journal", {}).get(kind, {})
+    event = state.get("pending", {}).get(key)
+    if not state.get("ready") or not event or event["until"] <= now.timestamp():
+        return None
+    expiry = datetime.fromtimestamp(event["until"], UTC)
+    return {
+        "day": (expiry - timedelta(days=1)).astimezone(KYIV).date().isoformat(),
+        "slot": slot,
+        "keys": [key],
+        "previous": None,
+        "valid_until": expiry.isoformat(),
+    }, event["body"]
+
+
+async def _plan_slot(factory: Any, uid: int, now: datetime, data: Any, slot: str | None) -> None:
     async with factory() as session, session.begin():
         owner = await session.scalar(select(User.id).where(User.telegram_user_id == uid))
         if not owner:
             return
         day = now.astimezone(KYIV).date().isoformat()
+        if slot and slot != "reminder":
+            candidate = render_slot(data, now, slot, None)
+            if not candidate:
+                return
+            day = candidate[0]["day"]
         last = await session.scalar(
             select(OutboxMessage)
             .where(
@@ -138,6 +209,11 @@ async def plan(factory: Any, uid: int, now: datetime) -> None:
                 OutboxMessage.aggregate_id == str(owner),
                 OutboxMessage.event_type == KIND,
                 OutboxMessage.payload["day"].astext == day,
+                (
+                    OutboxMessage.payload["slot"].astext == slot
+                    if slot
+                    else OutboxMessage.payload["slot"].astext.is_(None)
+                ),
             )
             .order_by(OutboxMessage.created_at.desc())
             .limit(1)
@@ -164,7 +240,7 @@ async def plan(factory: Any, uid: int, now: datetime) -> None:
                 previous = last.payload["previous"]
             else:
                 return
-        result = notice(data, now, previous)
+        result = render_slot(data, now, slot, previous)
         if result:
             payload, _ = result
             payload["after"] = str(last.id) if last else ""
@@ -184,7 +260,9 @@ async def plan(factory: Any, uid: int, now: datetime) -> None:
 
 async def current(uid: int, payload: dict[str, Any], now: datetime) -> str | None:
     try:
-        result = notice(await asyncio.to_thread(read, uid), now, payload["previous"])
+        result = render_slot(
+            await asyncio.to_thread(read, uid), now, payload.get("slot"), payload["previous"]
+        )
         if result and dict(result[0], after=payload["after"]) == {
             k: v for k, v in payload.items() if k != "telegram_chat_id"
         }:

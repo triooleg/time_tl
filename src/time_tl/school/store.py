@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -23,6 +24,9 @@ def secret(name: str) -> str:
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+DEFAULT_REMINDER = "18:00"
 
 
 def revision(item: dict[str, Any]) -> str:
@@ -131,13 +135,58 @@ class Store:
                 )
             return dict(data, updated=row["updated"], error=row["error"])
 
+    def timetable_candidates(self) -> list[tuple[int, str, int]]:
+        with self.db() as db:
+            return [
+                (row["uid"], row["generation"], row["updated"])
+                for row in db.execute(
+                    "SELECT uid,generation,updated FROM account WHERE error IS NULL "
+                    "AND candidate IS NULL AND updated BETWEEN ? AND ?",
+                    (int(time.time()) - 2100, int(time.time())),
+                )
+            ]
+
+    def timetable_state(
+        self, uid: int, generation: str, updated: int, binding: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        if not 0 <= int(time.time()) - updated <= 2100:
+            return None
+        with self.db() as db:
+            row = db.execute(
+                "SELECT snapshot FROM account WHERE uid=? AND generation=? AND updated=? "
+                "AND error IS NULL AND candidate IS NULL",
+                (uid, generation, updated),
+            ).fetchone()
+            if not row:
+                return None
+            data = self.decode(uid, row[0])
+            if binding is not None:
+                data["import_state"] = binding
+                db.execute(
+                    "UPDATE account SET snapshot=? WHERE uid=?", (self.encode(uid, data), uid)
+                )
+            return data
+
     def notifications(self, uid: int, enabled: bool) -> None:
+        self._preference(uid, "notify", enabled)
+
+    def journal_notifications(self, uid: int, enabled: bool) -> None:
+        self._preference(uid, "journal_enabled", enabled)
+
+    def reminder(self, uid: int, value: str) -> None:
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            raise ValueError
+        self._preference(uid, "reminder_time", value)
+
+    def _preference(self, uid: int, name: str, value: str | bool) -> None:
         with self.db() as db:
             row = db.execute("SELECT snapshot FROM account WHERE uid=?", (uid,)).fetchone()
             if not row or not row[0]:
                 raise ValueError
             data = self.decode(uid, row[0])
-            data["notify"] = enabled
+            data[name] = value
+            if name == "journal_enabled" and not value:
+                data.pop("journal", None)
             db.execute("UPDATE account SET snapshot=? WHERE uid=?", (self.encode(uid, data), uid))
 
     def encode(self, uid: int, data: dict[str, Any]) -> bytes:
@@ -172,13 +221,29 @@ class Store:
             if old.get("pupil") and old["pupil"] != result.get("pupil"):
                 db.execute("UPDATE account SET error='pupil',candidate=NULL WHERE uid=?", (uid,))
                 return
+            from .journal import advance
+
+            updates = result.get("school_updates", {})
+            result = {k: v for k, v in result.items() if k != "school_updates"}
+            if old.get("journal_enabled"):
+                result["journal"] = advance(old.get("journal", {}), updates, int(time.time()))
             current = {revision(item) for item in result["items"]}
             done = sorted(set(old["done"]) & current)
             db.execute(
                 "UPDATE account SET snapshot=?,updated=?,error=NULL, "
                 "secret=coalesce(candidate,secret),candidate=NULL WHERE uid=?",
                 (
-                    self.encode(uid, dict(result, done=done, notify=old.get("notify", False))),
+                    self.encode(
+                        uid,
+                        dict(
+                            result,
+                            done=done,
+                            journal_enabled=old.get("journal_enabled", False),
+                            notify=old.get("notify", False),
+                            reminder_time=old.get("reminder_time", DEFAULT_REMINDER),
+                            import_state=old.get("import_state"),
+                        ),
+                    ),
                     int(time.time()),
                     uid,
                 ),

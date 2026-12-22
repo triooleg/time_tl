@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, delete, func, or_, select, update
@@ -316,6 +317,94 @@ class AsyncPostgresAccountRepository:
             snapshot.last_full_active_episodes = None
             snapshot.processed_update_ids = []
             snapshot.pending_clear_candidate = False
+
+    async def sync_school_timetable(
+        self,
+        uid: int,
+        incoming: ScheduleProfile,
+        version: int | None,
+        still_current: Callable[[], Awaitable[bool]],
+        *,
+        pending: dict[str, Any] | None = None,
+        prepare: Callable[[ScheduleProfile, int], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        """Only create on an empty active slot. Stop following on any local edit."""
+        from time_tl.domain.schedule.profiles import ProfileCollection
+        from time_tl.school.timetable import fingerprint, merge_dates
+
+        async with self._factory() as session, session.begin():
+            user = await session.scalar(
+                select(User).where(User.telegram_user_id == uid).with_for_update()
+            )
+            if user is None:
+                raise LookupError
+            rows = list(
+                (
+                    await session.scalars(
+                        select(ProfileRow).where(ProfileRow.user_id == user.id).with_for_update()
+                    )
+                ).all()
+            )
+            existing = next((r for r in rows if r.public_id == incoming.profile_id), None)
+            if (
+                pending
+                and pending.get("status") == "pending"
+                and existing
+                and existing.is_active
+                and existing.version == pending.get("expected")
+            ):
+                loaded = await self._load_profile(session, existing)
+                if loaded.rules or any(x.join_url for o in loaded.overrides for x in o.lessons):
+                    return {"status": "preserved"}
+                if fingerprint(loaded) != pending.get("fingerprint"):
+                    return {"status": "preserved"}
+                version = existing.version
+
+            async def ensure_idle() -> None:
+                # Wait for in-flight lesson messages instead of invalidating their revision.
+                outstanding = await session.scalar(
+                    select(OutboxMessage.id)
+                    .where(
+                        OutboxMessage.aggregate_type == "schedule",
+                        OutboxMessage.aggregate_id == str(user.id),
+                        OutboxMessage.event_type.in_(
+                            ("LESSON_REMINDER", "RETURN_TO_ACTIVE_LESSON")
+                        ),
+                        OutboxMessage.delivered_at.is_(None),
+                        OutboxMessage.dead_at.is_(None),
+                    )
+                    .limit(1)
+                )
+                if outstanding:
+                    raise BlockingIOError("lesson delivery in progress")
+
+            if version is None:
+                if any(r.is_active for r in rows) or existing:
+                    return {"status": "preserved"}
+                if len(rows) >= ProfileCollection.MAX_PROFILES:
+                    return {"status": "limit"}
+                if not any(o.lessons for o in incoming.overrides):
+                    return {"status": "waiting"}
+                await ensure_idle()
+                if prepare:
+                    await prepare(incoming, 1)
+                await self._add_profile(session, user.id, incoming)
+                version = 1
+            else:
+                if not existing or not existing.is_active or existing.version != version:
+                    return {"status": "preserved"}
+                current = await self._load_profile(session, existing)
+                incoming = merge_dates(current, incoming)
+                if current != incoming:
+                    await ensure_idle()
+                    if prepare:
+                        await prepare(incoming, existing.version + 1)
+                    await self._replace_profile_contents(session, existing.id, incoming)
+                    existing.version += 1
+                    version = existing.version
+            if not await still_current():
+                raise LookupError
+            return {"status": "imported", "id": incoming.profile_id, "version": version}
 
     async def sync_profiles_in_session(
         self,

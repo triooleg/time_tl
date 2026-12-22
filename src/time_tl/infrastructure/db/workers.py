@@ -432,6 +432,18 @@ class PostgresScheduleWorkerRepository:
                         ).scalar_one_or_none() is not None
                     if not owner_exists[owner_id]:
                         continue
+                    if message.profile_id is not None:
+                        # A planner may have read the schedule before the import took the lock.
+                        active = await session.scalar(
+                            select(ScheduleProfile.id).where(
+                                ScheduleProfile.user_id == owner_id,
+                                ScheduleProfile.is_active.is_(True),
+                                ScheduleProfile.public_id == message.profile_id,
+                                ScheduleProfile.version == message.payload["profile_revision"],
+                            )
+                        )
+                        if active is None:
+                            continue
                     statement = (
                         insert(OutboxMessage)
                         .values(

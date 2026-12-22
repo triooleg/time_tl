@@ -78,6 +78,7 @@ class PlannedOutboxMessage:
     event_type: str
     payload: dict[str, object]
     available_at: datetime
+    profile_id: str | None = None
 
 
 class ScheduleWorkerRepository(Protocol):
@@ -180,6 +181,7 @@ class ScheduleWorker:
                 PlannedOutboxMessage(
                     event_key=f"lesson-reminder:{target.user_id}:{target.profile.profile_id}:{resolved.day.isoformat()}:{lesson_key}",
                     aggregate_id=target.user_id,
+                    profile_id=target.profile.profile_id,
                     event_type="LESSON_REMINDER",
                     payload={
                         "telegram_chat_id": target.telegram_chat_id,
@@ -226,6 +228,7 @@ class ScheduleWorker:
                     # even if a profile changes while the fresh-event window is open.
                     event_key=f"return-to-lesson:{clear.event_id}:{target.user_id}",
                     aggregate_id=target.user_id,
+                    profile_id=target.profile.profile_id,
                     event_type="RETURN_TO_ACTIVE_LESSON",
                     payload={
                         "telegram_chat_id": target.telegram_chat_id,

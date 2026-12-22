@@ -6,7 +6,15 @@ deployments and their verification.
 
 ## Unreleased
 
-## 0.2.5.post9 — candidate
+## 0.2.5.post10 — candidate
+
+- Fix homework delivery in the sender using the verified release flag and school configuration.
+- Send tomorrow’s checklist after class, then only changes. Remind about unfinished work at 18:00 Kyiv time or a user-selected time.
+- Add separate opt-in for new grades, absences and lesson feedback. Include the assessment type when verified and the lesson topic when available.
+- Add Ukrainian school settings and a browser button for copying the one-time confirmation code.
+- Import dated lessons only without an active timetable. Preserve manual edits and pending reminders, and reject obsolete plans before they can reserve an event key.
+
+## 0.2.5.post9
 
 - Fix the empty school package initializer rejected during runtime integrity verification.
 - Today’s list and opt-in after-class summaries with subsequent changes through the shared outbox.

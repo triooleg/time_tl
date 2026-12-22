@@ -275,6 +275,11 @@ async def test_ingress(store, monkeypatch):
             "/school", data=dict(code=db.issue(42), login="fixture", password="fake")
         )
         assert res.status_code == 200 and "fake" not in res.text
+        assert res.headers["cache-control"] == "no-store"
+        assert "Скопіювати код" in res.text and 'src="/school/copy.js"' in res.text
+        js = await client.get("/school/copy.js")
+        assert "navigator.clipboard.writeText(code.textContent)" in js.text
+        assert "selectNodeContents" in js.text
         db.confirm(42, res.text.split("<code>")[1].split("<")[0])
         assert db.claim()["uid"] == 42
 
@@ -328,6 +333,22 @@ async def test_school_day_callbacks(store):
         await dp.feed_update(bot, Update(update_id=1, callback_query=cb))
         return bot.session.make_request.await_args_list[-2].args[1]
 
+    settings = await click("school:settings")
+    assert "18:00" in settings.text
+    assert "очікуємо першу перевірку" in (await click("school:journalon")).text
+    assert s.read(42)["journal_enabled"]
+    await click("school:journaloff")
+    assert not s.read(42)["journal_enabled"]
+    assert "ГГ:ХХ" in (await click("school:clock")).text
+    for value in ("24:01", "19:15"):
+        await dp.feed_update(
+            bot,
+            Update(
+                update_id=2,
+                message=Message(message_id=2, date=NOW, chat=msg.chat, from_user=user, text=value),
+            ),
+        )
+    assert "19:15" in (await click("school:settings")).text
     calendar = await click("school:pick:20200101")
     assert "Січень 2020" in calendar.text
     screen = await click("school:day:20200108:0")
@@ -371,7 +392,7 @@ async def test_notices_after_school(store, monkeypatch):
         is None
     )
     payload, text = notices.notice(snapshot, NOW, None)
-    assert "Приклад 2" in text and "Пізніше" in text
+    assert "Приклад 2" in text and "Пізніше" not in text and "⬜ Не виконано" in text
     payload["after"] = ""
     assert await notices.current(42, payload, NOW) == text
     assert await notices.current(43, payload, NOW) is None
@@ -398,3 +419,197 @@ def test_school_release_inventory():
     for path in files:
         name = path.relative_to(package.parent).as_posix()
         assert weather_release._installed(name) == path.read_bytes(), name
+
+
+def test_sender_admission_is_separate_from_homework_ui(store, monkeypatch):
+    from types import SimpleNamespace
+
+    from time_tl.config import Environment
+    from time_tl.runtime.services import _school_delivery_enabled
+
+    settings = SimpleNamespace(
+        environment=Environment.PRODUCTION, service_role="sender-worker", homework_enabled=False
+    )
+    gate = SimpleNamespace(manifest=SimpleNamespace(homework_enabled=True))
+    monkeypatch.setenv("SCHOOL_NOTICES", "1")
+    assert _school_delivery_enabled(settings, gate)
+    assert not _school_delivery_enabled(settings, None)
+    gate.manifest.homework_enabled = False
+    assert not _school_delivery_enabled(settings, gate)
+    gate.manifest.homework_enabled = True
+    monkeypatch.setenv("SCHOOL_NOTICES", "0")
+    assert not _school_delivery_enabled(settings, gate)
+
+
+def test_timetable_partial_and_day_off():
+    from time_tl.school.timetable import merge_dates, profile
+
+    data = dict(
+        today_lessons=[["08:00 – 08:45", "Мова"]],
+        lessons=[],
+        timetable={"2026-12-24": [["10:00-10:30", "Музика"]]},
+    )
+    data["for"] = "2026-12-23"
+    original = profile(data, DAY, "fixture")
+    missing = profile(dict(data, timetable={}), DAY, "fixture")
+    assert merge_dates(original, missing) == original
+    off = profile(dict(data, timetable={"2026-12-24": []}), DAY, "fixture")
+    assert merge_dates(original, off).overrides[-1].day_off
+    with pytest.raises(ValueError):
+        profile(dict(data, lessons=[["9:00-10:00", "А"], ["9:30-9:50", "Б"]]), DAY, "fixture")
+
+
+async def test_import_state_ownership_and_freshness(store, monkeypatch):
+    from time_tl.school.timetable import sync
+
+    s, key = store
+    clock = [int(NOW.timestamp())]
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: clock[0])
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    data = {
+        "items": [],
+        "today_lessons": [["8:00-8:40", "Мова"]],
+        "lessons": [],
+        "for": "2026-12-23",
+    }
+    s.finish(claim, data, None)
+    (entry,) = s.timetable_candidates()
+    repo = AsyncMock()
+    repo.sync_school_timetable.return_value = {"status": "preserved"}
+    await sync(s, repo, entry, DAY)
+    s.finish(claim, data, None)
+    await sync(s, repo, entry, DAY)
+    assert repo.sync_school_timetable.await_count == 1
+    clock[0] += 2101
+    assert s.timetable_state(*entry) is None
+    clock[0] -= 2102
+    assert s.timetable_candidates() == []
+    clock[0] += 1
+    s.unlink(42)
+    assert s.timetable_state(*entry) is None
+
+
+async def test_school_reminder(store, monkeypatch):
+    from time_tl.school import notices
+
+    s, key = store
+    now = NOW.replace(hour=18)
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: now.timestamp() - 60)
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    tasks = [dict(homework(row(i)), text=f"Task{i}") for i in range(1, 6)]
+    tasks[1]["submitted"] = True
+    tasks[3]["undated"] = True
+    tasks[4]["day"] = "2026-12-27"
+    data = {"items": tasks, "for": "2026-12-23", "today_lessons": [["08:00-09:00", "Math"]]}
+    s.finish(claim, data, None)
+    s.notifications(42, True)
+    s.read(42, "done:" + revision(tasks[2]), "2026-12-23")
+    snapshot = notices.read(42)
+    body = notices.notice(snapshot, now, None)[1]
+    assert body.count("✅ Виконано") == 2 and "Task5" not in body
+    assert notices.reminder(snapshot, now.replace(hour=17, minute=59), None) is None
+    payload, body = notices.reminder(snapshot, now, None)
+    assert "Task1" in body and body.count("Task") == 1
+    assert notices.reminder(snapshot, now, payload["keys"]) is None
+    assert notices.reminder(snapshot, now.replace(minute=30), None) is None
+    payload["after"] = ""
+    assert await notices.current(42, payload, now) == body
+    s.reminder(42, "18:10")
+    s.finish(claim, data, None)
+    assert await notices.current(42, payload, now) is None
+    assert notices.reminder(notices.read(42), now.replace(minute=10), None)
+    s.read(42, "done:" + revision(tasks[0]), "2026-12-23")
+    assert not notices.reminder(notices.read(42), now.replace(minute=10), None)
+
+
+def test_marks_and_teacher_feedback():
+    from time_tl.school.journal import marks, notes
+
+    html = """<table><tr><th>Дата/урок</th><th>Предмет</th><th>Оцінка</th>
+    <th>Тема/домашнє завдання</th></tr>
+    <tr><input class="pamokosId" value="17"><td><span>22.12.2026</span></td>
+    <td>Мова</td><td>8, 8 / н</td><td><p>Тема: <span>Дієслова</span></p>
+    <p>Домашнє завдання: <span>Інше</span></p></td></tr></table>"""
+    values = marks(html)
+    assert len(values) == 3 and sum("Відсутність · Н" in v for v in values.values()) == 1
+    assert all("Дієслова" in t and "Інше" not in t for t in values.values())
+    messages = notes("""<table><tr><th>Дата запису</th><th>Працівник</th>
+    <th>Дата уроку</th><th>Тип</th><th>Текст</th></tr>
+    <tr><td>22.12.2026 17:05</td><td>Вчитель</td><td>21.12.2026</td>
+    <td>Похвала</td><td>Молодець! https://example.invalid/</td></tr></table>""")
+    note = next(iter(messages.values()))
+    assert "Молодець!" in note and "21.12.2026" in note and "https" not in note
+    with pytest.raises(ValueError):
+        marks("<html></html>")
+    with pytest.raises(ValueError):
+        marks(html.split("</tr>")[0] + "</tr></table>")
+
+
+async def test_journal_baseline_and_consent(store, monkeypatch):
+    from time_tl.school import notices
+
+    s, key = store
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: NOW.timestamp())
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    data = {"pupil": 7, "items": [], "school_updates": {"marks": {"one": "old"}, "notes": {}}}
+    s.finish(claim, data, None)
+    assert "journal" not in s.read(42)
+    s.journal_notifications(42, True)
+    s.finish(claim, data, None)
+    assert not s.read(42)["journal"]["marks"]["pending"]
+    data["school_updates"]["marks"]["two"] = "new"
+    s.finish(claim, data, None)
+    snap = notices.read(42)
+    assert list(snap["journal"]["marks"]["pending"]) == ["two"]
+    payload, body = notices.render_slot(snap, NOW, "marks:two", None)
+    payload["after"] = ""
+    assert body == "new" and "new" not in str(payload)
+    assert await notices.current(42, payload, NOW) == "new"
+    assert await notices.current(43, payload, NOW) is None
+    assert not notices.render_slot(snap, NOW, "marks:two", ["two"])
+    s.finish(claim, dict(data, school_updates={}), None)
+    assert await notices.current(42, payload, NOW) is None
+    s.finish(claim, data, None)
+    assert await notices.current(42, payload, NOW) == "new"
+    s.journal_notifications(42, False)
+    assert await notices.current(42, payload, NOW) is None
+    assert "journal" not in s.read(42)
+
+
+async def test_grade_details_only_for_new_matching_marks():
+    from time_tl.school.journal import DIARY, LESSONS, NO_DETAILS, collect_marks, grade_details
+
+    detail = """<p><span>Оцінка:</span><span>8</span><br>
+    <span>Тип оцінки:</span><span>Диктант</span></p>"""
+    assert grade_details(detail, "7") == NO_DETAILS
+    assert grade_details(detail + detail.replace("Диктант", "Тест"), "8") == NO_DETAILS
+    requests = []
+
+    def site(req):
+        requests.append(req.url.path)
+        return httpx.Response(
+            200,
+            text={
+                LESSONS: """<table><tr><th>Дата/урок</th><th>Предмет</th><th>Оцінка</th>
+            <th>Тема/домашнє завдання</th></tr>
+            <tr><input class="pamokosId" value="17"><td><span>22.12.2026</span></td>
+            <td>Мова</td><td>8</td><td><p>Тема: <span>Дієслова</span></p></td></tr></table>""",
+                DIARY: (
+                    '<table><tr><td class="pazymio-td">'
+                    '<span class="clickable" id="17">8</span></td></tr></table>'
+                ),
+                "/Pamoka/PamokosInfo/17": detail,
+            }[req.url.path],
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://example.invalid", transport=httpx.MockTransport(site)
+    ) as client:
+        known = await collect_marks(client, {})
+        await collect_marks(client, {"initialized": True, "seen": known})
+        assert requests == [LESSONS, LESSONS]
+        changes = await collect_marks(client, {"initialized": True})
+        assert "Тип оцінки: Диктант" in next(iter(changes.values()))

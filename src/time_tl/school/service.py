@@ -22,12 +22,17 @@ FORM = """<!doctype html><html lang="uk"><meta charset="utf-8">
 <style>body{max-width:26rem;margin:8vh auto;padding:1rem;font:18px system-ui;color:#152644}
 input,button{display:block;box-sizing:border-box;width:100%;padding:.7rem;
 font:inherit;margin:.4rem 0 1rem;border-radius:.6rem;border:1px solid #abc}
-button{background:#1748ad;color:white}</style>
+button{background:#1748ad;color:white;cursor:pointer}
+.proof{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+.proof button{width:auto;margin:0}
+code{font:600 clamp(1rem,5.5vw,1.45rem) monospace;user-select:all;overflow-wrap:anywhere;
+background:#eef4ff;padding:.6rem;border-radius:.5rem}</style>
 <h1>Моя школа</h1>
 <p>Використовуйте код лише зі свого приватного чату Time TL.
 Підключайте лише свій учнівський обліковий запис або акаунт дитини, яким маєте право керувати.</p>
 <p>Time TL зберігатиме логін і пароль зашифрованими та читатиме розклад і домашні завдання
-кожні 30 хвилин. Відключити та видалити дані можна в боті.</p>
+кожні 30 хвилин. Якщо активного розкладу немає, бот імпортує уроки за датами.
+Після відключення копія розкладу залишиться в боті.</p>
 <form method="post" autocomplete="off">
 <label>Код з бота<input required name="code" maxlength="40"></label>
 <label>Логін<input required name="login" maxlength="256"></label>
@@ -41,7 +46,16 @@ async def sync_one(store: Store, key: Fernet, claim: sqlite3.Row) -> None:
         if uid != claim["uid"]:
             raise ValueError
         async with asyncio.timeout(100):
-            result = await fetch(login, password, datetime.now(KYIV).date())
+            account = store.read(uid)
+            if account and account.get("journal_enabled"):
+                result = await fetch(
+                    login,
+                    password,
+                    datetime.now(KYIV).date(),
+                    journal_state=account.get("journal", {}),
+                )
+            else:
+                result = await fetch(login, password, datetime.now(KYIV).date())
     except LoginRequired:
         store.finish(claim, None, "login")
     except Exception:

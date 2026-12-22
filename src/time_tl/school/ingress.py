@@ -21,6 +21,30 @@ def register_school(app: FastAPI, origin: str, socket: str) -> None:
         css = FORM.split("<style>", 1)[1].split("</style>", 1)[0]
         return Response(css, media_type="text/css")
 
+    @app.get("/school/copy.js")
+    async def copy_script() -> Response:
+        return Response(
+            """
+const code = document.querySelector('code');
+const button = document.querySelector('button');
+const feedback = document.querySelector('[role=status]');
+button.addEventListener('click', async () => {
+    try {
+        await navigator.clipboard.writeText(code.textContent);
+        feedback.textContent = '✅ Код скопійовано. Вставте його в приватний чат Time TL.';
+    } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        feedback.textContent = 'Виділіть код і виберіть «Копіювати» або натисніть Ctrl+C.';
+    }
+});
+""",
+            media_type="text/javascript",
+        )
+
     @app.api_route("/school", methods=["GET", "POST"])
     async def school(request: Request) -> Response:
         if request.headers.get("host") != origin[8:] or request.url.query:
@@ -64,7 +88,15 @@ def register_school(app: FastAPI, origin: str, socket: str) -> None:
         if result.status_code != 200 or not proof:
             return PlainTextResponse("Перевірте поля або отримайте новий код у боті.", 400)
         return HTMLResponse(
-            "<p>Надішліть лише цей код у свій приватний чат з Time TL "
-            "до завершення 10 хвилин.</p>"
-            f"<code>{proof[1]}</code>"
+            '<!doctype html><html lang="uk"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            "<title>Код підтвердження · Time TL</title>"
+            '<link rel="stylesheet" href="/school/style.css">'
+            '<script defer src="/school/copy.js"></script>'
+            "<h1>Код підтвердження</h1>"
+            "<p>Надішліть цей код у свій приватний чат із ботом Time TL протягом 10 хвилин.</p>"
+            f'<div class="proof"><code>{proof[1]}</code>'
+            '<button type="button">📋 Скопіювати код</button></div>'
+            '<p role="status" aria-live="polite"></p></html>',
+            headers={"Cache-Control": "no-store"},
         )

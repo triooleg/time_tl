@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from time_tl.school.provider import KYIV
-from time_tl.school.store import Store, revision, secret
+from time_tl.school.store import DEFAULT_REMINDER, Store, revision, secret
 
 from .models import Button, View
 
@@ -69,6 +69,17 @@ def render(
     lines = [f"🏫 {heading} · {day:%d.%m.%Y}"]
     route = f"school:day:{day:%Y%m%d}"
     rows: list[tuple[Button, ...]] = []
+    status = (data.get("import_state") or {}).get("status")
+    if status == "imported":
+        lines.append("📚 Розклад із «Моя школа» активний у Time TL.")
+    elif status == "preserved":
+        lines.append("📚 Ваш розклад залишено без змін.")
+    elif status == "limit":
+        lines.append("Досягнуто ліміту розкладів. Звільніть місце для імпорту.")
+    elif status == "invalid":
+        lines.append("⚠️ Не вдалося перевірити розклад. Збережені уроки не змінено.")
+    elif status == "waiting":
+        lines.append("📚 Чекаємо на публікацію уроків у щоденнику.")
     if data["error"] == "pupil":
         lines.append("⚠️ Учня не підтверджено. Синхронізацію зупинено. Перевірте акаунт.")
     elif data["error"] == "reconnect":
@@ -108,7 +119,13 @@ def render(
             section += f"\n{start} · {subject[:100]}"
         for n, item in enumerate(items, 1):
             label = f"Без строку · урок {day:%d.%m}" if item["undated"] else f"Здати до {day:%d.%m}"
-            icon = "📨 Надано" if item["submitted"] else "✅" if done(item) else "⬜"
+            icon = (
+                "📨 Надано"
+                if item["submitted"]
+                else "✅ Виконано"
+                if done(item)
+                else "⬜ Не виконано"
+            )
             title = f"\n\n{icon} {n}. {item['subject'][:100]}\n{label}\n"
             text = item["text"]
             for pos in range(0, len(text), 1250):
@@ -154,13 +171,18 @@ def render(
         if nav:
             rows.append(tuple(nav))
     if data["updated"]:
+        clock = data.get("reminder_time", DEFAULT_REMINDER)
+        lines.append(
+            f"\n🔔 ДЗ після уроків та зміни · {'увімкнено' if data.get('notify') else 'вимкнено'}"
+        )
+        lines.append(f"⏰ Невиконані на завтра · {clock} за Києвом")
         if data.get("notify"):
             rows.append((Button("🔕 Вимкнути ДЗ після уроків та зміни", "school:off"),))
         else:
             rows.append((Button("🔔 Отримувати ДЗ після уроків та зміни", "school:on"),))
     rows.append((Button("📅 Обрати дату", f"school:pick:{day:%Y%m%d}"),))
     rows.append(
-        (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Підключення", "school:settings"))
+        (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Налаштування", "school:settings"))
     )
     return View("\n".join(lines), tuple(rows + [BACK]))
 
@@ -176,6 +198,7 @@ def build_school_router() -> Any:
 
     class Pair(StatesGroup):
         code = State()
+        clock = State()
 
     router = Router(name="school")
     store = Store(os.environ["SCHOOL_DB"], secret("SCHOOL_CACHE_KEY"))
@@ -208,6 +231,9 @@ def build_school_router() -> Any:
             "undo": (5,),
             "link": (2,),
             "settings": (2,),
+            "clock": (2,),
+            "journalon": (2,),
+            "journaloff": (2,),
             "ask": (2,),
             "unlink": (2,),
         }
@@ -227,14 +253,56 @@ def build_school_router() -> Any:
                     "На сторінці введіть код, логін і пароль. Сюди надішліть лише код "
                     "підтвердження зі сторінки. Не надсилайте пароль.\n"
                     "Time TL зберігає зашифровані дані входу та завдання з історією. "
+                    "Якщо активного розкладу немає, імпортуємо уроки з щоденника. "
                     "Для зміни учня спершу відключіть попередній акаунт.",
                     (HOME,),
                 )
-            elif action == "settings":
+            elif action in ("settings", "clock", "journalon", "journaloff"):
+                if action in ("journalon", "journaloff"):
+                    await asyncio.to_thread(store.journal_notifications, uid, action == "journalon")
+                account = await asyncio.to_thread(store.read, uid)
+                if not account or (action == "clock" and not account.get("updated")):
+                    await _edit(call, render(account, datetime.now(KYIV)))
+                    return
+                clock = account.get("reminder_time", DEFAULT_REMINDER)
+                enabled_label = "увімкнено" if account.get("notify") else "вимкнено"
+                journal = account.get("journal_enabled")
+                journal_label = "увімкнено" if journal else "вимкнено"
+                if journal and not account.get("journal"):
+                    journal_label += " · очікуємо першу перевірку"
+                elif journal and not all(x["ready"] for x in account["journal"].values()):
+                    journal_label += " · частина даних тимчасово недоступна"
+                if action == "clock":
+                    await state.set_state(Pair.clock)
+                    await _edit(
+                        call,
+                        View(
+                            f"⏰ Час нагадування · {clock} за Києвом.\n"
+                            "Введіть новий час у форматі ГГ:ХХ, наприклад 19:15.",
+                            ((Button("⬅️ Скасувати", "school:settings"),),),
+                        ),
+                    )
+                    return
                 view = View(
+                    f"🔔 Сповіщення про ДЗ · {enabled_label}\n"
+                    f"⏰ Невиконані на завтра · {clock} за Києвом\n"
+                    f"📊 Оцінки, Н та повідомлення вчителів · {journal_label}\n"
+                    "Після ввімкнення перша перевірка запам’ятає наявні записи. "
+                    "Нові записи надходитимуть окремо в цей чат.\n"
                     "🏫 Моя школа · перевірка кожні 30 хвилин.\n"
                     "Позначки виконання залишаються у Time TL. Відповіді вчителям не надсилаються.",
                     (
+                        (
+                            Button("🔕 Вимкнути сповіщення про ДЗ", "school:off")
+                            if account.get("notify")
+                            else Button("🔔 Увімкнути сповіщення про ДЗ", "school:on"),
+                        ),
+                        (
+                            Button("🔕 Вимкнути оцінки й повідомлення", "school:journaloff")
+                            if journal
+                            else Button("🔔 Отримувати оцінки й повідомлення", "school:journalon"),
+                        ),
+                        (Button(f"⏰ Змінити час · {clock}", "school:clock"),),
                         (Button("🔗 Підключити повторно", "school:link"),),
                         (Button("Відключити", "school:ask"),),
                         HOME,
@@ -242,7 +310,8 @@ def build_school_router() -> Any:
                 )
             elif action == "ask":
                 view = View(
-                    "Видалити підключення, шкільний розклад, завдання та позначки з Time TL?",
+                    "Відключити щоденник і видалити завдання та позначки? "
+                    "Імпортований розклад залишиться в розділі «Розклад» без оновлень.",
                     ((Button("Так, видалити", "school:unlink"),), HOME),
                 )
             else:
@@ -267,6 +336,29 @@ def build_school_router() -> Any:
             if "message is not modified" not in str(exc):
                 raise
             await call.answer("Змін немає")
+
+    @router.message(Pair.clock, F.chat.type == "private", F.text, ~F.text.startswith("/"))
+    async def change_clock(message: Message, state: FSMContext) -> None:
+        if not message.from_user or message.chat.id != message.from_user.id:
+            return
+        value = (message.text or "").strip()
+        try:
+            await asyncio.to_thread(store.reminder, message.chat.id, value)
+        except ValueError:
+            await message.answer("Перевірте підключення та час. Введіть від 00:00 до 23:59.")
+            return
+        except Exception:
+            await message.answer("Не вдалося зберегти час. Спробуйте пізніше.")
+            return
+        await state.clear()
+        await _answer(
+            message,
+            View(
+                f"✅ Час збережено · {value} за Києвом. "
+                "Нагадування надходять, коли сповіщення про ДЗ увімкнено.",
+                (HOME,),
+            ),
+        )
 
     @router.message(Pair.code, F.chat.type == "private", F.text.regexp(r"^[A-Za-z0-9_-]{22}$"))
     async def confirm(message: Message, state: FSMContext) -> None:
