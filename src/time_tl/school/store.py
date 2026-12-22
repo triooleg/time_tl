@@ -87,11 +87,13 @@ class Store:
             ).fetchone()
             if not row:
                 raise ValueError
+            # Only brand-new links confirmed under the new defaults get this marker.
+            initial = self.encode(uid, {"items": [], "done": [], "new_link": True})
             db.execute(
-                "INSERT INTO account VALUES(?,?,NULL,NULL,0,NULL,?,NULL) "
+                "INSERT INTO account VALUES(?,?,?,NULL,0,NULL,?,NULL) "
                 "ON CONFLICT(uid) DO UPDATE SET candidate=excluded.secret, "
                 "generation=excluded.generation,due=0,error=NULL",
-                (uid, row[0], secrets.token_hex(16)),
+                (uid, row[0], initial, secrets.token_hex(16)),
             )
             db.execute("DELETE FROM pairing WHERE uid=?", (uid,))
 
@@ -106,7 +108,7 @@ class Store:
         with self.db() as db:
             rows = db.execute(
                 "SELECT uid,snapshot FROM account WHERE error IS NULL AND candidate IS NULL "
-                "AND secret IS NOT NULL AND snapshot IS NOT NULL AND due>?",
+                "AND updated IS NOT NULL AND snapshot IS NOT NULL AND due>?",
                 (now,),
             ).fetchall()
             for uid, snapshot in rows:
@@ -205,7 +207,9 @@ class Store:
 
     def _preference(self, uid: int, name: str, value: str | bool) -> None:
         with self.db() as db:
-            row = db.execute("SELECT snapshot FROM account WHERE uid=?", (uid,)).fetchone()
+            row = db.execute(
+                "SELECT snapshot FROM account WHERE uid=? AND updated IS NOT NULL", (uid,)
+            ).fetchone()
             if not row or not row[0]:
                 raise ValueError
             data = self.decode(uid, row[0])
@@ -255,13 +259,13 @@ class Store:
         uid = claim["uid"]
         with self.db() as db:
             row = db.execute(
-                "SELECT snapshot,candidate FROM account WHERE uid=? AND generation=?",
+                "SELECT snapshot,candidate,updated FROM account WHERE uid=? AND generation=?",
                 (uid, claim["generation"]),
             ).fetchone()
             if not row:
                 return
             if result is None:
-                if row["candidate"] and error == "login" and row["snapshot"]:
+                if row["candidate"] and error == "login" and row["updated"] is not None:
                     db.execute(
                         "UPDATE account SET candidate=NULL,error='reconnect' WHERE uid=?", (uid,)
                     )
@@ -278,7 +282,10 @@ class Store:
             result = {k: v for k, v in result.items() if k != "school_updates"}
             if old.get("pupil") and "holiday_ranges" in old:
                 result.setdefault("holiday_ranges", old["holiday_ranges"])
-            if old.get("journal_enabled"):
+            # A reconnect keeps the last successful snapshot, including explicit opt-outs.
+            first_sync = old.get("new_link") is True and row["updated"] is None
+            journal_enabled = old.get("journal_enabled", first_sync)
+            if journal_enabled:
                 result["summary"] = updates.get("summary", {})
                 result["journal"] = advance(old.get("journal", {}), updates, int(time.time()))
             current = {revision(item) for item in result["items"]}
@@ -292,8 +299,8 @@ class Store:
                         dict(
                             result,
                             done=done,
-                            journal_enabled=old.get("journal_enabled", False),
-                            notify=old.get("notify", False),
+                            journal_enabled=journal_enabled,
+                            notify=old.get("notify", first_sync),
                             reminder_time=old.get("reminder_time", DEFAULT_REMINDER),
                             import_state=old.get("import_state"),
                         ),

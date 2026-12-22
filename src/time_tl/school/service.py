@@ -36,6 +36,10 @@ background:#eef4ff;padding:.6rem;border-radius:.5rem}</style>
 <p>Time TL зберігатиме логін і пароль зашифрованими та читатиме розклад і домашні завдання
 кожні 30 хвилин. Якщо активного розкладу немає, бот імпортує уроки за датами.
 Після відключення копія розкладу залишиться в боті.</p>
+<p>Після першого підключення бот автоматично сповіщатиме про домашні завдання,
+зміни, нові оцінки, пропуски (Н) та повідомлення вчителів. О 18:00 за Києвом він
+нагадає про невиконані завдання на завтра. У налаштуваннях «Моєї школи» можна
+змінити час або вимкнути ці сповіщення.</p>
 <form method="post" autocomplete="off">
 <label>Код з бота<input required name="code" maxlength="40"></label>
 <label>Логін<input required name="login" maxlength="256"></label>
@@ -95,7 +99,7 @@ async def sync_one(
             raise ValueError
         async with asyncio.timeout(100):
             account = store.read(uid)
-            if account and account.get("journal_enabled"):
+            if account and (account.get("new_link") or account.get("journal_enabled")):
                 subjects = NoteSubjects()
                 session = httpx.AsyncClient(base_url=ORIGIN, timeout=12, trust_env=False)
                 result = await fetch(

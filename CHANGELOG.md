@@ -6,6 +6,13 @@ deployments and their verification.
 
 ## Unreleased
 
+## 0.2.5.post17
+
+- Enable homework, changes, unfinished tasks at 18:00 Kyiv time, grades, absences and teacher
+  messages on first successful school sync. Preserve prior choices when refreshing credentials.
+- Explain notification defaults before linking and in Ukrainian help.
+- After more than 90 days without journal updates, refresh history before announcing changes.
+
 ## 0.2.5.post16
 
 - Add Ukrainian step-by-step help cards with examples and shortcuts for enabled services.

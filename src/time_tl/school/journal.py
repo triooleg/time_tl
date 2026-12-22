@@ -284,12 +284,18 @@ def advance(old: dict[str, Any], fresh: dict[str, dict[str, str]], now: int) -> 
     state = {}
     for kind in ("marks", "notes"):
         prior = old.get(kind, {})
-        seen = {k: t for k, t in prior.get("seen", {}).items() if t >= now - 90 * 86400}
+        cutoff = now - 90 * 86400
+        previous = prior.get("seen", {})
+        seen = {k: t for k, t in previous.items() if t >= cutoff}
+        # After a long outage the deduplication window no longer covers the diary.
+        # Wait for a successful baseline even if the first retry is only partial.
+        checked = prior.get("last_success", max(previous.values(), default=now))
+        initialized = prior.get("initialized", False) and checked >= cutoff
         pending = {k: v for k, v in prior.get("pending", {}).items() if v["until"] > now}
         if kind in fresh:
             current = fresh[kind]
             pending = {k: v for k, v in pending.items() if k in current}
-            if prior.get("initialized"):
+            if initialized:
                 for k, body in current.items():
                     if (
                         kind == "notes"
@@ -306,7 +312,8 @@ def advance(old: dict[str, Any], fresh: dict[str, dict[str, str]], now: int) -> 
             ready=kind in fresh,
             undated_initialized=kind == "notes"
             and bool(kind in fresh or prior.get("undated_initialized")),
-            initialized=bool(prior.get("initialized") or kind in fresh),
+            initialized=bool(initialized or kind in fresh),
+            last_success=now if kind in fresh else checked,
         )
         if kind == "notes":
             # Only the current school page is mirrored, inside the encrypted opt-in snapshot.

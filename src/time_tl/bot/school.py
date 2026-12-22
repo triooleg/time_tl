@@ -364,7 +364,11 @@ def build_school_router() -> Any:
                     "підтвердження зі сторінки. Не надсилайте пароль.\n"
                     "Time TL зберігає зашифровані дані входу та завдання з історією. "
                     "Якщо активного розкладу немає, імпортуємо уроки з щоденника. "
-                    "Для зміни учня спершу відключіть попередній акаунт.",
+                    "Для зміни учня спершу відключіть попередній акаунт.\n\n"
+                    "🔔 Після першого підключення автоматично отримуватимеш ДЗ після "
+                    "уроків, зміни, нові оцінки, позначки «Н» та повідомлення вчителів.\n"
+                    f"⏰ О {DEFAULT_REMINDER} за Києвом нагадаю про невиконані ДЗ на завтра. "
+                    "У налаштуваннях «Моєї школи» можна змінити час або вимкнути сповіщення.",
                     (HOME,),
                 )
             elif action in ("settings", "clock", "journalon", "journaloff", "on", "off"):
@@ -375,6 +379,23 @@ def build_school_router() -> Any:
                 account = await asyncio.to_thread(store.read, uid)
                 if not account or (action == "clock" and not account.get("updated")):
                     await _edit(call, render(account, datetime.now(KYIV)))
+                    return
+                if account.get("new_link"):
+                    status = (
+                        "⚠️ Не вдалося завантажити щоденник. Перевір підключення."
+                        if account.get("error")
+                        else "⏳ Чекаємо на першу синхронізацію."
+                    )
+                    await _edit(call, View(
+                        status + "\nСповіщення про ДЗ, оцінки, Н та повідомлення вчителів "
+                        "увімкнуться після успішного підключення.",
+                        (
+                            (Button("🔄 Оновити", "school:settings"),),
+                            (Button("🔗 Підключити повторно", "school:link"),),
+                            (Button("Відключити щоденник", "school:ask"),),
+                            BACK,
+                        ),
+                    ))
                     return
                 clock = account.get("reminder_time", DEFAULT_REMINDER)
                 enabled_label = "увімкнено" if account.get("notify") else "вимкнено"

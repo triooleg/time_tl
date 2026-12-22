@@ -329,12 +329,6 @@ def test_school_dates():
 async def test_school_day_callbacks(store):
     s, key = store
     s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
-    task = dict(homework(row()), day="2020-01-08")
-    s.finish(
-        s.claim(),
-        {"pupil": 7, "items": [task], "for": "2020-01-09", "history": True, "lessons": []},
-        None,
-    )
     ux = HomeworkUx(AsyncMock())
     assert "school:link" in str(ux.menu().rows) and "school:pick" in str(ux.menu().rows)
     dp = Dispatcher()
@@ -349,8 +343,20 @@ async def test_school_day_callbacks(store):
         await dp.feed_update(bot, Update(update_id=1, callback_query=cb))
         return bot.session.make_request.await_args_list[-2].args[1]
 
+    pending = await click("school:settings")
+    assert "Чекаємо на першу синхронізацію" in pending.text
+    assert "вимкнено" not in pending.text
+    task = dict(homework(row()), day="2020-01-08")
+    s.finish(
+        s.claim(),
+        {"pupil": 7, "items": [task], "for": "2020-01-09", "history": True, "lessons": []},
+        None,
+    )
     settings = await click("school:settings")
     assert "18:00" in settings.text
+    assert "Сповіщення про ДЗ · увімкнено" in settings.text
+    assert "Оцінки, Н та повідомлення вчителів · увімкнено" in settings.text
+    await click("school:journaloff")
     assert "Сповіщення про ДЗ · увімкнено" in (await click("school:on")).text
     assert "Сповіщення про ДЗ · вимкнено" in (await click("school:off")).text
     assert "очікуємо першу перевірку" in (await click("school:journalon")).text
@@ -399,6 +405,9 @@ async def test_notices_after_school(store, monkeypatch):
         "today_lessons": [["11:15 – 12:00", "Math"], ["9:00-9:45", "Art"]],
     }
     s.finish(claim, data, None)
+    assert notices.read(42)["notify"]
+    s.journal_notifications(42, False)
+    s.notifications(42, False)
     assert notices.read(42) is None
     s.notifications(42, True)
     snapshot = notices.read(42)
@@ -579,6 +588,8 @@ async def test_journal_baseline_and_consent(store, monkeypatch):
     claim = s.claim()
     data = {"pupil": 7, "items": [], "school_updates": {"marks": {"one": "old"}, "notes": {}}}
     s.finish(claim, data, None)
+    assert not s.read(42)["journal"]["marks"]["pending"]
+    s.journal_notifications(42, False)
     assert "journal" not in s.read(42)
     s.journal_notifications(42, True)
     s.finish(claim, data, None)
@@ -855,6 +866,7 @@ def test_feedback_restart_and_enable_respect_opt_in_and_cooldown(store, monkeypa
     for uid in (42, 43):
         s.confirm(uid, s.stage(s.issue(uid), "fixture", "fixture", key))
         s.finish(s.claim(), dict(pupil=7, items=[]), None)
+        s.journal_notifications(uid, False)
     s.journal_notifications(42, True)
     assert s.claim() is None
     clock += 60
@@ -1090,3 +1102,66 @@ async def test_note_subject_history_and_minute_poll_without_replay():
     unsafe = unsafe.replace("Похвала", "www.test.invalid")
     unsafe = unsafe.replace("Чудово!", "video.example.invalid/path")
     assert ".invalid" not in next(iter(notes(unsafe).values()))
+
+
+async def test_first_school_sync_defaults_and_reconnect_preserves_choices(store, monkeypatch):
+    from time_tl.school import notices, service
+
+    s, key = store
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    s.finish(claim, None, "unavailable")
+    assert notices.read(42) is None
+    result = dict(
+        pupil=7, items=[], school_updates={"marks": {"m": "old"}, "notes": {"n": "old"}}
+    )
+    fetch = AsyncMock(return_value=result)
+    monkeypatch.setattr(service, "fetch", fetch)
+    await service.sync_one(s, key, claim)
+    assert fetch.await_args.kwargs["journal_state"] == {}
+    data = notices.read(42)
+    assert data["journal_enabled"] and data["notify"] and data["reminder_time"] == "18:00"
+    assert data["journal"]["notes"]["history"] == ["old"]
+    assert all(not group["pending"] for group in data["journal"].values())
+    s.notifications(42, False)
+    s.journal_notifications(42, False)
+    s.reminder(42, "19:15")
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    await service.sync_one(s, key, claim)
+    assert "journal_state" not in fetch.await_args.kwargs
+    data = s.read(42)
+    assert not data["journal_enabled"] and not data["notify"]
+    assert data["reminder_time"] == "19:15" and "journal" not in data
+    assert notices.read(42) is None
+
+
+def test_old_unfinished_link_does_not_inherit_new_defaults(store):
+    s, key = store
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    with s.db() as db:
+        db.execute("UPDATE account SET snapshot=NULL WHERE uid=42")
+    s.finish(s.claim(), dict(pupil=7, items=[]), None)
+    assert not s.read(42)["notify"] and not s.read(42)["journal_enabled"]
+
+
+def test_reconnect_after_long_gap_does_not_replay_notes_and_marks(store, monkeypatch):
+    from time_tl.school import store as storage
+
+    s, key = store
+    now = 100000
+    monkeypatch.setattr(storage.time, "time", lambda: now)
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    updates = {"marks": {"m": "old"}, "notes": {"n": "old"}}
+    data = dict(pupil=7, items=[], school_updates=updates)
+    s.finish(s.claim(), data, None)
+    now += 91 * 86400
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    s.finish(claim, dict(data, school_updates={}), None)
+    for _ in range(2):
+        s.finish(claim, data, None)
+        assert all(not group["pending"] for group in s.read(42)["journal"].values())
+    updates["notes"]["new"] = "today"
+    s.finish(claim, data, None)
+    assert list(s.read(42)["journal"]["notes"]["pending"]) == ["new"]
