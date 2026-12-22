@@ -154,24 +154,29 @@ class HomeworkUx:
         extra = (
             (
                 (Button("📋 На сьогодні", "school:today"), Button("🏫 На завтра", "school:view")),
-                (Button("📅 Завдання на дату", "school:pick"),),
-                (Button("🎓 Оцінки й середній бал", "school:grades"),),
-                (Button("💬 Повідомлення вчителів", "school:notes"),),
-                (Button("🔐 Підключити Мою школу", "school:link"),),
+                (Button("📅 Обрати дату", "school:pick"),),
+                (Button("🎓 Оцінки", "school:grades"), Button("💬 Від учителів", "school:notes")),
             )
             if school.enabled()
             else ()
         )
         return View(
             "📝 Домашні завдання\n\n"
-            + ("🏫 Моя школа · оберіть день або перегляньте оцінки.\n\n" if extra else "")
-            + "Додавайте завдання вручну до предметів активного розкладу. "
-            "Завдання бачите лише ви.\n\n"
+            + ("Обери день, щоб побачити уроки й завдання.\n\n" if extra else "")
+            + "Власні завдання можна додати до свого розкладу. "
+            "Їх бачиш лише ти.\n\n"
             "⚠️ Цей розділ не замінює офіційні сповіщення про небезпеку.",
             (
                 *extra,
-                (Button("➕ Додати завдання", "hw:add"),),
-                (Button("📋 Мої завдання", "hw:list"),),
+                (Button("📝 Мої записи", "hw:list"), Button("➕ Додати ДЗ", "hw:add")),
+                *(
+                    (
+                        (Button("⚙️ Налаштування", "school:settings"),),
+                        (Button("🔐 Підключити Мою школу", "school:link"),),
+                    )
+                    if extra
+                    else ()
+                ),
                 (Button("🏠 Головне меню", "menu:home"),),
             ),
         )

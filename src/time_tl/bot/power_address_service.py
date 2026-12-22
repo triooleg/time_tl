@@ -16,10 +16,15 @@ from time_tl.domain.power_outages.address import (
     StreetChoice,
 )
 from time_tl.domain.power_outages.location import PowerLocationSeed
-from time_tl.domain.power_outages.models import PowerSubscription, aware, validate_group
+from time_tl.domain.power_outages.models import (
+    PowerSubscription,
+    aware,
+    requires_address_schedule,
+    validate_group,
+)
 
 from .models import Button, View
-from .power_service import PowerPort
+from .power_service import KYIV, PowerPort, PowerUx
 
 MANUAL = (
     (Button("⚙️ Обрати оператора / групу вручну", "pw:setup"),),
@@ -339,6 +344,11 @@ class PowerAddressUx:
                 "Оберіть оператора та групу, знайдені для адреси:",
             )
         if draft.stage == "assignment_pick" and isinstance(selected, AssignmentChoice):
+            if requires_address_schedule(
+                selected.provider, aware(self.clock()).astimezone(KYIV).date()
+            ):
+                self.abandon(actor)
+                return PowerUx._address_schedule_notice(selected.provider)
             validate_group(selected.group_id)
             current = self._step(actor, draft, stage="confirm", choices=(), assignment=selected)
             return View(
@@ -372,6 +382,8 @@ class PowerAddressUx:
         # already be executing. A repeated confirmation cannot initiate a second save.
         self.abandon(actor)
         old, choice = draft.subscription, draft.assignment
+        if requires_address_schedule(choice.provider, aware(self.clock()).astimezone(KYIV).date()):
+            return PowerUx._address_schedule_notice(choice.provider)
         await self.subscriptions.save(
             actor,
             choice.provider,

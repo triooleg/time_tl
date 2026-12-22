@@ -125,6 +125,12 @@ async def sync_one(
 async def run(store: Store, key: Fernet) -> None:
     watchers: dict[int, asyncio.Task[None]] = {}
     try:
+        while True:
+            try:
+                store.resume_journals()
+                break
+            except sqlite3.OperationalError:
+                await asyncio.sleep(5)
         await run_claims(store, key, watchers)
     finally:
         for task in watchers.values():

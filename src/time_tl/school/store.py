@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 
 def secret(name: str) -> str:
@@ -100,6 +100,31 @@ class Store:
             db.execute("DELETE FROM pairing WHERE uid=?", (uid,))
             db.execute("DELETE FROM account WHERE uid=?", (uid,))
 
+    def resume_journals(self) -> None:
+        """Recreate in-memory feedback sessions after startup, respecting login cooldown."""
+        now = int(time.time())
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT uid,snapshot FROM account WHERE error IS NULL AND candidate IS NULL "
+                "AND secret IS NOT NULL AND snapshot IS NOT NULL AND due>?",
+                (now,),
+            ).fetchall()
+            for uid, snapshot in rows:
+                try:
+                    enabled = self.decode(uid, snapshot).get("journal_enabled")
+                except (InvalidToken, ValueError, TypeError):
+                    continue
+                if enabled:
+                    self._wake(db, uid, now)
+
+    @staticmethod
+    def _wake(db: sqlite3.Connection, uid: int, now: int) -> None:
+        db.execute(
+            "UPDATE account SET due=min(due,max(?,updated+60)) "
+            "WHERE uid=? AND updated IS NOT NULL AND error IS NULL AND candidate IS NULL",
+            (now, uid),
+        )
+
     def claim(self) -> sqlite3.Row | None:
         now = int(time.time())
         with self.db() as db:
@@ -184,6 +209,8 @@ class Store:
             if not row or not row[0]:
                 raise ValueError
             data = self.decode(uid, row[0])
+            if name == "journal_enabled" and value and not data.get(name):
+                self._wake(db, uid, int(time.time()))
             data[name] = value
             if name == "journal_enabled" and not value:
                 data.pop("journal", None)

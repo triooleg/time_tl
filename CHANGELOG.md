@@ -6,8 +6,9 @@ deployments and their verification.
 
 ## Unreleased
 
-## 0.2.5.post12 — candidate
+## 0.2.5.post12
 
+- Resume teacher polling after restart and opt-in. Keep DTEK house schedules separate from group lookup.
 - Add private, newest-first history for up to 100 teacher notes from the current diary page. Retry transient feedback polling failures without re-authentication or replay.
 - Match due lists and counts to the school deadline. Keep tasks with no deadline in their own lesson-date view.
 - Preserve local completion flags and suppress spurious changes from previously included undated keys.

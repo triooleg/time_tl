@@ -125,7 +125,8 @@ def render(
         def done(i: dict[str, Any]) -> bool:
             return bool(i["submitted"] or revision(i) in data["done"])
 
-        lines.append(f"✅ Виконано {sum(map(done, items))} з {len(items)}")
+        if items:
+            lines.insert(1, f"✅ Виконано {sum(map(done, items))} з {len(items)}")
         pages: list[tuple[str, tuple[Button, ...]]] = []
         section = "\n📅 Уроки за щоденником" if lessons else ""
         for start, subject in lessons:
@@ -152,11 +153,18 @@ def render(
                 section += block
             if not item["submitted"]:
                 action = "undo" if done(item) else "done"
-                caption = "↩️ Повернути" if done(item) else "✅ Виконано"
+                caption = "↩️ Скасувати" if done(item) else "✅ Готово"
+                subject = " ".join(item["subject"].split())
+                if len(subject) > 18:
+                    subject = subject[:17].rstrip() + "…"
                 pages.append(
                     (
                         section,
-                        (Button(f"{caption} · {n}", f"school:{action}:{revision(item)}"),),
+                        (
+                            Button(
+                                f"{caption} · {n}. {subject}", f"school:{action}:{revision(item)}"
+                            ),
+                        ),
                     )
                 )
                 section = ""
@@ -194,17 +202,13 @@ def render(
         if nav:
             lines.append(f"Сторінка {page + 1}/{len(screens)}")
             rows.append(tuple(nav))
-    if data["updated"]:
-        clock = data.get("reminder_time", DEFAULT_REMINDER)
-        lines.append(
-            f"\n🔔 ДЗ після уроків та зміни · {'увімкнено' if data.get('notify') else 'вимкнено'}"
-        )
-        lines.append(f"⏰ Невиконані на завтра · {clock} за Києвом")
-        if data.get("notify"):
-            rows.append((Button("🔕 Вимкнути ДЗ після уроків та зміни", "school:off"),))
-        else:
-            rows.append((Button("🔔 Отримувати ДЗ після уроків та зміни", "school:on"),))
-    rows.append((Button("🎓 Оцінки", "school:grades"), Button("💬 Повідомлення", "school:notes")))
+    if any(
+        (b.callback_data or "").startswith(("school:done:", "school:undo:"))
+        for row in rows
+        for b in row
+    ):
+        lines.append("\nПозначки бачиш лише ти. Бот не надсилає відповіді вчителям.")
+    rows.append((Button("🎓 Оцінки", "school:grades"), Button("💬 Від учителів", "school:notes")))
     rows.append((Button("📅 Обрати дату", f"school:pick:{day:%Y%m%d}"),))
     rows.append(
         (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Налаштування", "school:settings"))
@@ -363,7 +367,9 @@ def build_school_router() -> Any:
                     "Для зміни учня спершу відключіть попередній акаунт.",
                     (HOME,),
                 )
-            elif action in ("settings", "clock", "journalon", "journaloff"):
+            elif action in ("settings", "clock", "journalon", "journaloff", "on", "off"):
+                if action in ("on", "off"):
+                    await asyncio.to_thread(store.notifications, uid, action == "on")
                 if action in ("journalon", "journaloff"):
                     await asyncio.to_thread(store.journal_notifications, uid, action == "journalon")
                 account = await asyncio.to_thread(store.read, uid)
@@ -393,10 +399,9 @@ def build_school_router() -> Any:
                     f"🔔 Сповіщення про ДЗ · {enabled_label}\n"
                     f"⏰ Невиконані на завтра · {clock} за Києвом\n"
                     f"📊 Оцінки, Н та повідомлення вчителів · {journal_label}\n"
-                    "Після ввімкнення перша перевірка запам’ятає наявні записи. "
-                    "Нові записи надходитимуть окремо в цей чат.\n"
-                    "🏫 Щоденник · кожні 30 хв. Похвали/Зауваження · щохвилини за активної сесії.\n"
-                    "Позначки виконання залишаються у Time TL. Відповіді вчителям не надсилаються.",
+                    "\nДЗ — це список після уроків, зміни й вечірнє нагадування.\n"
+                    "Старі повідомлення можна прочитати в «Від учителів». "
+                    "У чат надійдуть лише нові.",
                     (
                         (
                             Button("🔕 Вимкнути сповіщення про ДЗ", "school:off")
@@ -410,8 +415,8 @@ def build_school_router() -> Any:
                         ),
                         (Button(f"⏰ Змінити час · {clock}", "school:clock"),),
                         (Button("🔗 Підключити повторно", "school:link"),),
-                        (Button("Відключити", "school:ask"),),
-                        HOME,
+                        (Button("Відключити щоденник", "school:ask"),),
+                        BACK,
                     ),
                 )
             elif action == "ask":
@@ -421,13 +426,11 @@ def build_school_router() -> Any:
                     ((Button("Так, видалити", "school:unlink"),), HOME),
                 )
             else:
-                if action in ("on", "off"):
-                    await asyncio.to_thread(store.notifications, uid, action == "on")
                 if action == "unlink":
                     await asyncio.to_thread(store.unlink, uid)
                 mark = ":".join(parts[1:3]) if action in {"done", "undo"} else ""
                 page = int(parts[-1]) if len(parts) > 2 else 0
-                selected = datetime.now(KYIV).date() if action in ("today", "on", "off") else None
+                selected = datetime.now(KYIV).date() if action == "today" else None
                 if action in {"day", "free"} or mark:
                     selected = datetime.strptime(parts[-2], "%Y%m%d").date()
                 data = await asyncio.to_thread(
@@ -493,7 +496,7 @@ async def forget(uid: int) -> None:
 def grade_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
     back = (
         (Button("⚙️ Налаштування", "school:settings"),),
-        (*HOME, Button("🏠 Головне меню", "menu:home")),
+        BACK,
     )
     if not data or not data.get("journal_enabled"):
         return View("Увімкніть оцінки й повідомлення в налаштуваннях «Моя школа».", back)
@@ -525,7 +528,7 @@ def grade_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
 def teacher_view(data: dict[str, Any] | None, index: int, now: datetime) -> View:
     back = (
         (Button("⚙️ Налаштування", "school:settings"),),
-        (*HOME, Button("🏠 Головне меню", "menu:home")),
+        BACK,
     )
     title = "💬 Повідомлення вчителів"
     if not data or not data.get("journal_enabled"):

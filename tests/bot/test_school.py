@@ -157,6 +157,9 @@ def test_display():
     data["for"] = "2026-12-23"
     view = render(data, NOW)
     assert "later" not in view.text and "undated" not in view.text and "Приклад 2" in view.text
+    assert "✅ Готово · 1. Математика" in str(view.rows)
+    assert "school:settings" in str(view.rows)
+    assert "school:off" not in str(view.rows) and "school:on" not in str(view.rows)
     assert "8:00" in view.text and "Без строку" in str(view.rows)
     assert "undated" in render(data, NOW, undated=True).text
     assert "Приклад" not in render(data, NOW.replace(day=23)).text
@@ -168,7 +171,16 @@ def test_display():
 async def test_private_router(store):
     s, key = store
     ux = HomeworkUx(AsyncMock())
-    assert "school:view" in str(ux.menu().rows)
+    rows = ux.menu().rows
+    assert [[b.callback_data for b in row] for row in rows[:3]] == [
+        ["school:today", "school:view"],
+        ["school:pick"],
+        ["school:grades", "school:notes"],
+    ]
+    assert all(len(row) <= 2 for row in rows)
+    assert {"school:settings", "school:link", "hw:add", "hw:list", "menu:home"} <= {
+        b.callback_data for row in rows for b in row
+    }
     dp = Dispatcher()
     dp.include_router(build_homework_router(ux))
     bot = Bot("123456:fixture")
@@ -336,6 +348,8 @@ async def test_school_day_callbacks(store):
 
     settings = await click("school:settings")
     assert "18:00" in settings.text
+    assert "Сповіщення про ДЗ · увімкнено" in (await click("school:on")).text
+    assert "Сповіщення про ДЗ · вимкнено" in (await click("school:off")).text
     assert "очікуємо першу перевірку" in (await click("school:journalon")).text
     assert s.read(42)["journal_enabled"]
     await click("school:journaloff")
@@ -359,6 +373,7 @@ async def test_school_day_callbacks(store):
         await click(payload.replace("20200108:", invalid))
         assert s.read(42)["done"] == []
     marked = await click(payload)
+    assert "↩️ Скасувати · 1. Математика" in marked.reply_markup.inline_keyboard[0][0].text
     assert "08.01.2020" in marked.text and "Виконано 1 з 1" in marked.text
     undone = await click(marked.reply_markup.inline_keyboard[0][0].callback_data)
     assert "Виконано 0 з 1" in undone.text
@@ -826,3 +841,25 @@ def test_teacher_history_is_private_and_does_not_replay_baseline():
     assert "Старий" not in teacher_view(dict(data, journal_enabled=False), 1, NOW).text
     assert not advance(state, {"notes": entries}, stamp + 60)["notes"]["pending"]
     assert not state["notes"]["pending"]
+
+
+def test_feedback_restart_and_enable_respect_opt_in_and_cooldown(store, monkeypatch):
+    from time_tl.school import store as storage
+
+    s, key = store
+    clock = 100000
+    monkeypatch.setattr(storage.time, "time", lambda: clock)
+    for uid in (42, 43):
+        s.confirm(uid, s.stage(s.issue(uid), "fixture", "fixture", key))
+        s.finish(s.claim(), dict(pupil=7, items=[]), None)
+    s.journal_notifications(42, True)
+    assert s.claim() is None
+    clock += 60
+    claim = s.claim()
+    assert claim["uid"] == 42
+    s.finish(claim, dict(pupil=7, items=[]), None)
+    clock += 90
+    assert s.claim() is None
+    s.resume_journals()
+    assert s.claim()["uid"] == 42
+    assert s.claim() is None

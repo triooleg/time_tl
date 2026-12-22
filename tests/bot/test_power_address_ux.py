@@ -549,3 +549,25 @@ async def test_optional_facade_port_keeps_default_menu_unchanged():
     assert plain.power_address_ux is None
     assert "pa:start" not in callbacks(await plain.power_ux.home(1))
     assert "pa:start" in callbacks(await enabled.power_ux.home(1))
+
+
+@pytest.mark.parametrize("cross_midnight", [False, True])
+async def test_address_only_house_never_replaces_existing_subscription(cross_midnight):
+    port, directory = FakePowerPort(), Directory()
+    old = PowerSubscription("1", PowerProvider.CEK, "1.1", True, False, True, 47, 22, 9)
+    port.subscriptions[1] = old
+    directory.assignments = AsyncMock(
+        return_value=(AssignmentChoice("test-assignment", PowerProvider.DTEK, "3.2", "DTEK 3.2"),)
+    )
+    midnight = NOW.replace(day=27, hour=22)
+    clock = midnight - timedelta(seconds=1) if cross_midnight else midnight
+    ux = PowerAddressUx(directory, port, clock=lambda: clock)
+    view = (await preview(ux))[-1]
+    if cross_midnight:
+        assert any(data.startswith("pa:save:") for data in callbacks(view))
+        clock = midnight
+        view = await ux.confirm(1, ux.handle(1))
+    assert PowerProvider.DTEK.official_url in view.text
+    assert not any(data.startswith("pa:save:") for data in callbacks(view))
+    assert not ux._drafts and not port.saved
+    assert port.subscriptions[1] is old
