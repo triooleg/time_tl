@@ -101,6 +101,7 @@ async def fetch(
         if response.status_code not in (200, 302, 303):
             raise ValueError
         tasks = {}
+        assigned = {}
         total = None
         pupil = None
         for offset in range(0, 3000, 30):
@@ -127,6 +128,7 @@ async def fetch(
                 if not pupil or row["MokiniaiId"] != pupil or row["Id"] in tasks:
                     raise ValueError
                 tasks[row["Id"]] = homework(row)
+                assigned[str(row["Id"])] = school_date(row["PamokosData"]).isoformat()
             if len(tasks) == total:
                 break
         else:
@@ -135,10 +137,19 @@ async def fetch(
         week = await client.get(WEEK, params={"data": tomorrow.strftime("%d.%m.%Y")})
         week.raise_for_status()
         lessons = schedule(week.text, tomorrow)
+        try:
+            current = schedule(week.text, today)
+        except ValueError:
+            # A week boundary may put the two days on separate timetable pages.
+            page = await client.get(WEEK, params={"data": today.strftime("%d.%m.%Y")})
+            page.raise_for_status()
+            current = schedule(page.text, today)
         return {
             "pupil": pupil,
             "for": tomorrow.isoformat(),
             "lessons": lessons,
             "items": list(tasks.values()),
             "history": True,
+            "assigned": assigned,
+            "today_lessons": current,
         }

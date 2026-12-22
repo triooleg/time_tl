@@ -1364,6 +1364,7 @@ async def run_sender_worker(settings: Settings) -> None:
             settings.test_chat_allowlist if settings.environment is Environment.STAGING else None
         ),
         weather_notifications_enabled=settings.weather_notifications_enabled,
+        school_notices_enabled=settings.homework_enabled,
         calendar_reminders_enabled=settings.calendar_reminders_enabled,
         alert_reports_enabled=settings.alert_reports_enabled,
         weather_authority_guard=(
@@ -1406,6 +1407,11 @@ async def run_sender_worker(settings: Settings) -> None:
             tasks.create_task(retention_loop())
             tasks.create_task(_lease_must_remain_held(lease))
             tasks.create_task(_owner_config_revision_watch_loop(settings))
+            if settings.homework_enabled:
+                from time_tl.school import notices
+
+                if notices.active():
+                    tasks.create_task(notices.loop(factory))
             tasks.create_task(
                 _heartbeat_loop(
                     heartbeat_repository,

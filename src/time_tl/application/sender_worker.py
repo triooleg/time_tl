@@ -202,6 +202,16 @@ class SenderWorker:
                 f"🕐 Початок: {starts_at}\n\n"
                 "Час підготуватися до підключення."
             )
+        elif record.event_type == "SCHOOL_HOMEWORK":
+            from time_tl.school import notices
+
+            body_text = (
+                await notices.current(chat_id, payload, max(now, self._clock()))
+                if notices.active() else None
+            )
+            if not body_text:
+                raise DeliveryFailure("invalid_school_payload", retryable=False)
+            text = body_text
         elif record.event_type == "CALENDAR_REMINDER":
             name = _display_text(payload.get("calendar_name"), fallback="Особистий календар")
             event = _display_text(payload.get("event_title"), fallback="Подія")

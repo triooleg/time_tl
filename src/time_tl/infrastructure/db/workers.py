@@ -118,6 +118,7 @@ def _scope_matches_confirmed_region(scope: AlertScope, user: User) -> bool:
 
 def _delivery_deadline(row: OutboxMessage) -> datetime | None:
     key = {
+        "SCHOOL_HOMEWORK": "valid_until",
         "CALENDAR_REMINDER": "starts_at",
         "ALERT_STARTED": "valid_until",
         "ALL_CLEAR_CONFIRMED": "valid_until",
@@ -496,6 +497,7 @@ class PostgresSenderRepository:
         power_map_authority_guard: MapAuthorityGuard | None = None,
         weather_notifications_enabled: bool = False,
         weather_authority_guard: MapAuthorityGuard | None = None,
+        school_notices_enabled: bool = False,
         calendar_reminders_enabled: bool = False,
         alert_reports_enabled: bool = False,
         power_stale_after_seconds: int = 1800,
@@ -518,6 +520,7 @@ class PostgresSenderRepository:
         self._expected_owner_config_revision = expected_owner_config_revision
         self._expected_staging_allowlist = expected_staging_allowlist
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._school_notices_enabled = school_notices_enabled
         self._calendar_reminders_enabled = calendar_reminders_enabled
         if type(alert_reports_enabled) is not bool:
             raise ValueError("invalid_alert_report_delivery_configuration")
@@ -693,7 +696,7 @@ class PostgresSenderRepository:
         if row.aggregate_type == "alert_scope":
             scope = await session.get(AlertScope, aggregate_id)
             return await session.get(User, scope.user_id) if scope is not None else None
-        if row.aggregate_type in {"schedule", "power", "power_map", "weather"}:
+        if row.aggregate_type in {"schedule", "power", "power_map", "weather", "school"}:
             return await session.get(User, aggregate_id)
         return None
 
@@ -773,6 +776,7 @@ class PostgresSenderRepository:
                         power_stale_after_seconds=self._power_stale_after_seconds,
                         weather_notifications_enabled=self._weather_notifications_enabled,
                         weather_authority_guard=self._weather_authority_guard,
+                        school_notices_enabled=self._school_notices_enabled,
                         calendar_reminders_enabled=self._calendar_reminders_enabled,
                         alert_reports_enabled=self._alert_reports_enabled,
                     ):
@@ -783,6 +787,7 @@ class PostgresSenderRepository:
                                 "RETURN_TO_ACTIVE_LESSON",
                                 "ALERT_STARTED",
                                 "ALL_CLEAR_CONFIRMED",
+                                "SCHOOL_HOMEWORK",
                                 "CALENDAR_REMINDER",
                                 "ALERT_DAILY_SUMMARY",
                             }
@@ -1074,11 +1079,34 @@ class PostgresSenderRepository:
         weather_notifications_enabled: bool = False,
         weather_authority_guard: MapAuthorityGuard | None = None,
         weather_fences: list[WeatherDeliveryFence] | None = None,
+        school_notices_enabled: bool = False,
         calendar_reminders_enabled: bool = False,
         alert_reports_enabled: bool = False,
     ) -> bool:
         if authorization_at.tzinfo is None:
             raise ValueError("authorization time must be timezone-aware")
+        if row.event_type == "SCHOOL_HOMEWORK" or row.aggregate_type == "school":
+            from time_tl.school import notices
+
+            if (
+                not school_notices_enabled or not notices.active()
+                or row.aggregate_type != "school"
+                or row.event_type != notices.KIND or "telegram_chat_id" in row.payload
+                or row.event_key != notices.event_key(row.aggregate_id, row.payload)
+            ):
+                return False
+            try:
+                owner_id = UUID(row.aggregate_id)
+            except ValueError:
+                return False
+            owner = await session.get(User, owner_id, with_for_update=lock_policy_rows)
+            if not owner or (
+                expected_recipient and expected_recipient.chat_id != owner.telegram_user_id
+            ):
+                return False
+            return bool(
+                await notices.current(owner.telegram_user_id, row.payload, authorization_at)
+            )
         if row.event_type == "ALERT_DAILY_SUMMARY":
             from .alert_history import daily_report_deliverable
 
@@ -1366,6 +1394,7 @@ class PostgresSenderRepository:
                     weather_notifications_enabled=self._weather_notifications_enabled,
                     weather_authority_guard=self._weather_authority_guard,
                     weather_fences=weather_fences,
+                    school_notices_enabled=self._school_notices_enabled,
                     calendar_reminders_enabled=self._calendar_reminders_enabled,
                     alert_reports_enabled=self._alert_reports_enabled,
                 ):
@@ -1449,6 +1478,7 @@ class PostgresSenderRepository:
                     row.last_error_code = "final_power_expired_or_stale"
                     return False
                 if valid_until is None and row.event_type in {
+                    "SCHOOL_HOMEWORK",
                     "CALENDAR_REMINDER",
                     "ALERT_STARTED",
                     "ALL_CLEAR_CONFIRMED",

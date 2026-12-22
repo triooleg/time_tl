@@ -8,6 +8,8 @@ deployments and their verification.
 
 ## 0.2.5.post9 — candidate
 
+- Fix the empty school package initializer rejected during runtime integrity verification.
+- Today’s list and opt-in after-class summaries with subsequent changes through the shared outbox.
 - Direct school login form access and a monthly homework picker. The selected
   date stays fixed while paging, refreshing and marking work complete.
 

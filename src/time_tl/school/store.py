@@ -131,6 +131,15 @@ class Store:
                 )
             return dict(data, updated=row["updated"], error=row["error"])
 
+    def notifications(self, uid: int, enabled: bool) -> None:
+        with self.db() as db:
+            row = db.execute("SELECT snapshot FROM account WHERE uid=?", (uid,)).fetchone()
+            if not row or not row[0]:
+                raise ValueError
+            data = self.decode(uid, row[0])
+            data["notify"] = enabled
+            db.execute("UPDATE account SET snapshot=? WHERE uid=?", (self.encode(uid, data), uid))
+
     def encode(self, uid: int, data: dict[str, Any]) -> bytes:
         return self.cache.encrypt(json.dumps([uid, data]).encode())
 
@@ -168,5 +177,9 @@ class Store:
             db.execute(
                 "UPDATE account SET snapshot=?,updated=?,error=NULL, "
                 "secret=coalesce(candidate,secret),candidate=NULL WHERE uid=?",
-                (self.encode(uid, dict(result, done=done)), int(time.time()), uid),
+                (
+                    self.encode(uid, dict(result, done=done, notify=old.get("notify", False))),
+                    int(time.time()),
+                    uid,
+                ),
             )

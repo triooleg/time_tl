@@ -64,7 +64,10 @@ async def test_grid(broken):
             if not skip:
                 data[0]["AtliktiIki"] = "2026-11-01T00:00:00+02:00"
             return httpx.Response(200, json={"@odata.count": 31, "value": data})
-        assert req.url.path == WEEK and req.url.params["data"] == "23.12.2026"
+        assert req.url.path == WEEK
+        if req.url.params["data"] == "22.12.2026":
+            return httpx.Response(200, text=TABLE.replace("23.12.", "22.12."))
+        assert req.url.params["data"] == "23.12.2026"
         return httpx.Response(200, text=TABLE)
 
     result = fetch("fixture", "fixture", DAY, httpx.MockTransport(site))
@@ -337,3 +340,61 @@ async def test_school_day_callbacks(store):
     assert "08.01.2020" in marked.text and "Виконано 1 з 1" in marked.text
     undone = await click(marked.reply_markup.inline_keyboard[0][0].callback_data)
     assert "Виконано 0 з 1" in undone.text
+
+
+async def test_notices_after_school(store, monkeypatch):
+    from time_tl.school import notices
+
+    s, key = store
+    monkeypatch.setattr("time_tl.school.store.time.time", lambda: NOW.timestamp())
+    s.confirm(42, s.stage(s.issue(42), "fixture", "fixture", key))
+    claim = s.claim()
+    task = homework(row())
+    other = dict(task, id=2, day="2026-12-29", text="Пізніше")
+    data = {
+        "items": [task, other],
+        "assigned": {"2": "2026-12-22"},
+        "for": "2026-12-23",
+        "lessons": [],
+        "today_lessons": [["11:15 – 12:00", "Math"], ["9:00-9:45", "Art"]],
+    }
+    s.finish(claim, data, None)
+    assert notices.read(42) is None
+    s.notifications(42, True)
+    snapshot = notices.read(42)
+    assert notices.notice(dict(snapshot, today_lessons=[]), NOW, None) is None
+    assert notices.notice(dict(snapshot, updated=NOW.timestamp() - 2200), NOW, None) is None
+    assert (
+        notices.notice(
+            dict(snapshot, updated=NOW.timestamp() - 100), NOW.replace(hour=11, minute=59), None
+        )
+        is None
+    )
+    payload, text = notices.notice(snapshot, NOW, None)
+    assert "Приклад 2" in text and "Пізніше" in text
+    payload["after"] = ""
+    assert await notices.current(42, payload, NOW) == text
+    assert await notices.current(43, payload, NOW) is None
+    assert notices.notice(snapshot, NOW, payload["keys"]) is None
+    task["text"] = "Оновлено"
+    s.finish(claim, data, None)
+    changed = notices.read(42)
+    assert await notices.current(42, payload, NOW) is None
+    delta, body = notices.notice(changed, NOW, payload["keys"])
+    assert "Оновлено" in body and "Пізніше" not in body
+    assert notices.notice(changed, NOW, delta["keys"]) is None
+    s.notifications(42, False)
+    assert notices.read(42) is None
+    s.unlink(42)
+    assert notices.read(42) is None
+
+
+def test_school_release_inventory():
+    from time_tl.runtime import weather_release
+
+    package = Path(weather_release.__file__).resolve().parents[1]
+    files = list(package.rglob("*.py"))
+    assert package / "school" / "__init__.py" in files
+    for path in files:
+        name = path.relative_to(package.parent).as_posix()
+        assert weather_release._installed(name) == path.read_bytes(), name

@@ -64,6 +64,8 @@ def render(
     tomorrow = now.astimezone(KYIV).date() + timedelta(days=1)
     day = selected or tomorrow
     heading = "На завтра" if day == tomorrow else "Завдання"
+    if day == now.astimezone(KYIV).date():
+        heading = "На сьогодні"
     lines = [f"🏫 {heading} · {day:%d.%m.%Y}"]
     route = f"school:day:{day:%Y%m%d}"
     rows: list[tuple[Button, ...]] = []
@@ -83,6 +85,8 @@ def render(
         lines.append("Історія ще не завантажена. Зачекайте наступної синхронізації.")
     else:
         lessons = data["lessons"] if day == tomorrow else []
+        if day == tomorrow - timedelta(days=1) and data["for"] == tomorrow.isoformat():
+            lessons = data.get("today_lessons", [])
         if day == tomorrow and not lessons:
             lines.append("У розкладі немає уроків.")
         order = {subject.casefold(): n for n, (_, subject) in enumerate(lessons)}
@@ -149,6 +153,11 @@ def render(
             nav.append(Button("Далі ▶️", f"{route}:{page + 1}"))
         if nav:
             rows.append(tuple(nav))
+    if data["updated"]:
+        if data.get("notify"):
+            rows.append((Button("🔕 Вимкнути ДЗ після уроків та зміни", "school:off"),))
+        else:
+            rows.append((Button("🔔 Отримувати ДЗ після уроків та зміни", "school:on"),))
     rows.append((Button("📅 Обрати дату", f"school:pick:{day:%Y%m%d}"),))
     rows.append(
         (Button("🔄 Оновити", f"{route}:{page}"), Button("⚙️ Підключення", "school:settings"))
@@ -190,6 +199,9 @@ def build_school_router() -> Any:
         action = parts[1]
         sizes = {
             "view": (2, 3),
+            "today": (2,),
+            "on": (2,),
+            "off": (2,),
             "pick": (2, 3),
             "day": (4,),
             "done": (5,),
@@ -234,11 +246,13 @@ def build_school_router() -> Any:
                     ((Button("Так, видалити", "school:unlink"),), HOME),
                 )
             else:
+                if action in ("on", "off"):
+                    await asyncio.to_thread(store.notifications, uid, action == "on")
                 if action == "unlink":
                     await asyncio.to_thread(store.unlink, uid)
                 mark = ":".join(parts[1:3]) if action in {"done", "undo"} else ""
                 page = int(parts[-1]) if len(parts) > 2 else 0
-                selected = None
+                selected = datetime.now(KYIV).date() if action in ("today", "on", "off") else None
                 if action == "day" or mark:
                     selected = datetime.strptime(parts[-2], "%Y%m%d").date()
                 data = await asyncio.to_thread(

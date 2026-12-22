@@ -157,7 +157,7 @@ class HomeworkUx:
     def menu() -> View:
         extra = (
             (
-                (Button("🏫 Моя школа · на завтра", "school:view"),),
+                (Button("📋 На сьогодні", "school:today"), Button("🏫 На завтра", "school:view")),
                 (Button("📅 Завдання на дату", "school:pick"),),
                 (Button("🔐 Підключити Мою школу", "school:link"),),
             )
